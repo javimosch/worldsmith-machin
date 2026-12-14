@@ -1,11 +1,41 @@
-extern "raylib" { header "raylib.h" link "raylib" link "GL" link "m" link "pthread" link "dl" link "rt" link "X11" cstruct Image {} fn SetConfigFlags(i32) fn SetTraceLogLevel(i32) fn InitWindow(i32, i32, string) fn IsWindowReady() bool fn CloseWindow() fn SetTargetFPS(i32) fn WindowShouldClose() bool fn BeginDrawing() fn EndDrawing() fn DrawFPS(i32, i32) fn GetRenderWidth() i32 fn GetRenderHeight() i32 fn GetFrameTime() f32 fn IsKeyPressed(i32) bool fn IsMouseButtonDown(i32) bool fn GetMouseX() i32 fn GetMouseY() i32 fn GetMouseWheelMove() f32 fn LoadImageFromScreen() Image fn ExportImage(Image, string) bool fn UnloadImage(Image) }
+extern "raylib" { header "raylib.h" link "raylib" link "GL" link "m" link "pthread" link "dl" link "rt" link "X11" cstruct Image {} cstruct Color { r u8 g u8 b u8 a u8 } fn SetConfigFlags(i32) fn SetTraceLogLevel(i32) fn InitWindow(i32, i32, string) fn PollInputEvents() fn WaitTime(f64) fn ClearBackground(Color) fn DrawText(string, i32, i32, i32, Color) fn IsWindowReady() bool fn CloseWindow() fn SetTargetFPS(i32) fn WindowShouldClose() bool fn BeginDrawing() fn EndDrawing() fn DrawFPS(i32, i32) fn GetRenderWidth() i32 fn GetRenderHeight() i32 fn GetFrameTime() f32 fn IsKeyPressed(i32) bool fn IsMouseButtonDown(i32) bool fn GetMouseX() i32 fn GetMouseY() i32 fn GetMouseWheelMove() f32 fn LoadImageFromScreen() Image fn ExportImage(Image, string) bool fn UnloadImage(Image) }
 
-extern "glx" { header "glx.h" fn gx_texf(i32, i32) i32 fn gx_upload_rgba(i32, i32, i32, ptr) fn gx_tex2d(i32, i32, ptr) i32 fn gx_drop(i32) fn gx_faces(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) i32 fn gx_draw_tiled(i32, i32, i32) fn gx_read_r(i32, ptr) fn gx_u1ui(i32, string, int) fn gx_u2f(i32, string, f64, f64) fn gx_u4f(i32, string, f64, f64, f64, f64) fn gx_bind_2d(i32, i32) fn gx_segments(ptr, ptr, i32) i32 fn gx_draw_segments(i32, i32) fn gx_program(string, string) i32 fn gx_vao() i32 fn gx_fbo() i32 fn gx_cube(i32) i32 fn gx_target(i32, i32, i32, i32, i32) i32  fn gx_screen(i32, i32)  fn gx_use(i32) fn gx_u1i(i32, string, i32) fn gx_u1f(i32, string, f64) fn gx_u3f(i32, string, f64, f64, f64) fn gx_bind_cube(i32, i32) fn gx_draw(i32) fn gx_end() fn gx_finish() fn gx_error() i32 fn gx_renderer() string }
+extern "glx" { header "glx.h" fn gx_texf(i32, i32) i32 fn gx_upload_rgba(i32, i32, i32, ptr) fn gx_tex2d(i32, i32, ptr) i32 fn gx_drop(i32) fn gx_faces(i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) i32 fn gx_draw_tiled(i32, i32, i32) fn gx_read_r(i32, ptr) fn gx_u1ui(i32, string, int) fn gx_u2f(i32, string, f64, f64) fn gx_u4f(i32, string, f64, f64, f64, f64) fn gx_bind_2d(i32, i32) fn gx_segments(ptr, ptr, i32) i32 fn gx_draw_segments(i32, i32) fn gx_compile_start(string, string) fn gx_compile_done() i32 fn gx_compile_result() i32 fn gx_vao() i32 fn gx_fbo() i32 fn gx_cube(i32) i32 fn gx_target(i32, i32, i32, i32, i32) i32  fn gx_screen(i32, i32)  fn gx_use(i32) fn gx_u1i(i32, string, i32) fn gx_u1f(i32, string, f64) fn gx_u3f(i32, string, f64, f64, f64) fn gx_bind_cube(i32, i32) fn gx_draw(i32) fn gx_end() fn gx_finish() fn gx_error() i32 fn gx_renderer() string }
 
 // face size of the coarse grid used for sea level and drainage
 var HYDRO = 256
 
 type Opts struct { kind string  seed int  shot string  width int  height int  face int  yaw float  pitch float  dist float  shaders string }
+
+// longest stretch without answering the window system, reported when WORLDSMITH_STALLS is set
+var last_tick = 0
+var worst_stall = 0
+
+func tick() {
+	PollInputEvents()
+	now := now_ms()
+	if last_tick > 0 && now - last_tick > worst_stall { worst_stall = now - last_tick }
+	last_tick = now
+}
+
+// compile on the worker thread, answering the window meanwhile
+func build_program(vs, fs) (p) {
+	gx_compile_start(vs, fs)
+	while gx_compile_done() == 0 {
+		tick()
+		WaitTime(0.02)
+	}
+	p = gx_compile_result()
+	tick()
+}
+
+// one frame with a message, so a long bake does not look like a hang
+func notice(msg) {
+	BeginDrawing()
+	ClearBackground(Color{2, 3, 8, 255})
+	DrawText(msg, 24, 24, 24, Color{200, 210, 230, 255})
+	EndDrawing()
+}
 
 type Gpu struct { planet int  clouds int  vao int  fbo int  cloud int  spare int  face int  terrain Terrain }
 
@@ -52,8 +82,8 @@ func gpu_init(o) (g) {
 	dir := o.shaders
 	vs := read_file(dir + "/fullscreen.vs")
 	head := "#version 330\n#define uZero 0\n"
-	planet := gx_program(vs, head + load_glsl(dir, "planet.fs"))
-	clouds := gx_program(vs, head + load_glsl(dir, "clouds.fs"))
+	planet := build_program(vs, head + load_glsl(dir, "planet.fs"))
+	clouds := build_program(vs, head + load_glsl(dir, "clouds.fs"))
 	if planet == 0 || clouds == 0 { die("shader build failed") }
 	g = Gpu{planet, clouds, gx_vao(), gx_fbo(), gx_cube(o.face), gx_cube(o.face), o.face, terrain_init(dir, vs, o.face)}
 }
@@ -74,6 +104,7 @@ func bake_world(g, seed) (w) {
 		gx_u1i(g.clouds, "uFace", face)
 		gx_draw(g.vao)
 		gx_finish()
+		tick()
 		face = face + 1
 	}
 	gx_end()
@@ -122,6 +153,27 @@ func draw_planet(g, w, yaw, pitch, dist, spin) {
 	gx_u1i(g.planet, "uSeed", w.noise)
 	gx_draw(g.vao)
 	gx_end()
+}
+
+func rss_mb() (mb) {
+	mb = 0
+	lines := split(read_file("/proc/self/status"), "\n")
+	i := 0
+	while i < len(lines) {
+		if has_prefix(lines[i], "VmRSS:") { mb = parse_int(trim(replace(substr(lines[i], 6, len(lines[i])), "kB", ""))) / 1024 }
+		i = i + 1
+	}
+}
+
+// WORLDSMITH_SOAK=N rebakes N seeds and prints memory use: a leak check
+func soak(g, o) {
+	n := parse_int(env("WORLDSMITH_SOAK"))
+	i := 0
+	while i < n {
+		arena { bake_world(g, o.seed + i + 1) }
+		println("soak " + str(i + 1) + " rss " + str(rss_mb()) + " MB")
+		i = i + 1
+	}
 }
 
 func usage() {
@@ -190,8 +242,14 @@ func main() {
 	InitWindow(o.width, o.height, "worldsmith-machin")
 	if !IsWindowReady() { die("no window (is DISPLAY set?)") }
 	println("GPU: " + gx_renderer())
+	notice("compiling shaders...")
+	tick()
 	g := gpu_init(o)
-	w := bake_world(g, o.seed)
+	notice("generating seed " + str(o.seed) + "...")
+	w := World{}
+	arena { w = bake_world(g, o.seed) }
+	if env("WORLDSMITH_STALLS") != "" { println("longest stall " + str(worst_stall) + " ms") }
+	soak(g, o)
 	if o.shot != "" {
 		BeginDrawing()
 		draw_planet(g, w, o.yaw, o.pitch, o.dist, 0.0)
@@ -234,7 +292,9 @@ func main() {
 		if IsKeyPressed(82) { next = now_ms() % 1000000 }
 		if next != seed {
 			seed = next
-			w = bake_world(g, seed)
+			notice("generating seed " + str(seed) + "...")
+			last_tick = 0
+			arena { w = bake_world(g, seed) }
 		}
 		BeginDrawing()
 		spin = spin + float(GetFrameTime()) * 0.006

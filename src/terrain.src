@@ -7,10 +7,10 @@ type Terrain struct { prog Passes  vao int  fbo int  elev int  aux []int  base i
 func terrain_init(dir, vs, size) (t) {
 	head := read_file(dir + "/header.glsl")
 	fvs := head + "out vec2 vUv;\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n"
-	elev := gx_program(fvs, head + load_glsl(dir, "upstream/terran-elevation.glsl"))
-	base := gx_program(fvs, head + load_glsl(dir, "upstream/baker-BASE_FS.glsl"))
-	norm := gx_program(fvs, head + load_glsl(dir, "upstream/baker-NORMAL_FS.glsl"))
-	seg := gx_program(head + load_glsl(dir, "upstream/baker-SEG_VS.glsl"), head + load_glsl(dir, "upstream/baker-SEG_FS.glsl"))
+	elev := build_program(fvs, head + load_glsl(dir, "upstream/terran-elevation.glsl"))
+	base := build_program(fvs, head + load_glsl(dir, "upstream/baker-BASE_FS.glsl"))
+	norm := build_program(fvs, head + load_glsl(dir, "upstream/baker-NORMAL_FS.glsl"))
+	seg := build_program(head + load_glsl(dir, "upstream/baker-SEG_VS.glsl"), head + load_glsl(dir, "upstream/baker-SEG_FS.glsl"))
 	if elev == 0 || base == 0 || norm == 0 || seg == 0 { die("upstream shader build failed") }
 	aux := []int{}
 	i := 0
@@ -226,6 +226,7 @@ func target(t, face, size, n, a, b, c, d, e, f) {
 func terrain_bake(t, num, str_) (segments) {
 	p := t.prog
 	layout := ly_build(num, str_)
+	tick()
 	lists := gx_tex2d(layout.list_width, layout.list_height, layout.list_data)
 	free(layout.list_data)
 	tec := []int{}
@@ -261,6 +262,7 @@ func terrain_bake(t, num, str_) (segments) {
 		target(t, face, n, 6, coarse, scratch[0], scratch[1], scratch[2], scratch[3], scratch[4])
 		gx_u1i(p.elev, "uFace", face)
 		gx_draw_tiled(t.vao, n, 128)
+		tick()
 		gx_read_r(n, buf)
 		i := 0
 		while i < n * n {
@@ -272,7 +274,9 @@ func terrain_bake(t, num, str_) (segments) {
 	free(buf)
 
 	// ---- hydrology on the CPU, uploaded as two fields
+	tick()
 	out := hy_run(n, elevation, num, str_)
+	tick()
 	println("hydrology: seaLevel " + json(out.seaLevel) + " landFraction " + json(out.landFraction) + " lakeFraction " + json(out.lakeFraction) + " meanTemperature " + json(out.meanTemperature) + " riverSegments " + str(out.riverSegments))
 	a := alloc(n * n * 16)
 	b := alloc(n * n * 16)
@@ -323,7 +327,9 @@ func terrain_bake(t, num, str_) (segments) {
 	// ---- river raster
 	pa := 0
 	pb := 0
+	tick()
 	pa, pb, segments = refine_rivers(out.rivers)
+	tick()
 	mesh := gx_segments(pa, pb, segments)
 	free(pa)
 	free(pb)
@@ -356,6 +362,7 @@ func terrain_bake(t, num, str_) (segments) {
 		gx_u1i(p.elev, "uFace", face)
 		gx_draw_tiled(t.vao, t.size, 256)
 		gx_finish()
+		tick()
 		face = face + 1
 	}
 

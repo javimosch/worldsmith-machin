@@ -6,25 +6,67 @@
 #include <GL/glext.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
 
-static inline int gx_shader(int kind, const char* src) {
-    GLuint s = glCreateShader(kind);
-    glShaderSource(s, 1, &src, NULL);
-    glCompileShader(s);
-    GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[4096]; glGetShaderInfoLog(s, sizeof log, NULL, log); fprintf(stderr, "shader: %s\n", log); return 0; }
-    return (int)s;
-}
-static inline int gx_program(const char* vs, const char* fs) {
-    int v = gx_shader(GL_VERTEX_SHADER, vs), f = gx_shader(GL_FRAGMENT_SHADER, fs);
-    if (!v || !f) return 0;
-    GLuint p = glCreateProgram();
-    glAttachShader(p, v); glAttachShader(p, f); glLinkProgram(p);
+static inline int gx_finish_program(int p) {
     GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) { char log[4096]; glGetProgramInfoLog(p, sizeof log, NULL, log); fprintf(stderr, "link: %s\n", log); return 0; }
-    glDeleteShader(v); glDeleteShader(f);
-    return (int)p;
+    if (ok) return p;
+    char log[4096]; GLuint sh[2]; GLsizei n = 0;
+    glGetAttachedShaders(p, 2, &n, sh);
+    for (int i = 0; i < n; i++) { glGetShaderiv(sh[i], GL_COMPILE_STATUS, &ok); if (!ok) { glGetShaderInfoLog(sh[i], sizeof log, NULL, log); fprintf(stderr, "shader: %s\n", log); } }
+    glGetProgramInfoLog(p, sizeof log, NULL, log); fprintf(stderr, "link: %s\n", log);
+    return 0;
 }
+// Mesa compiles inside the calling thread (seconds for the elevation shader), so programs are built on a worker
+// thread with its own context that shares objects with the window's. GLFW is inside libraylib.a; only these
+// prototypes are needed.
+typedef struct GLFWwindow GLFWwindow;
+extern GLFWwindow* glfwGetCurrentContext(void);
+extern void glfwWindowHint(int hint, int value);
+extern GLFWwindow* glfwCreateWindow(int w, int h, const char* title, void* monitor, GLFWwindow* share);
+extern void glfwMakeContextCurrent(GLFWwindow* window);
+static struct { pthread_t thread; GLFWwindow* ctx; char* vs; char* fs; int program; int done; } gx_job;
+static void* gx_compile_thread(void* arg) {
+    (void)arg;
+    if (gx_job.ctx) glfwMakeContextCurrent(gx_job.ctx);
+    const char* src[2] = { gx_job.vs, gx_job.fs };
+    static const GLenum kind[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
+    GLuint p = glCreateProgram();
+    for (int i = 0; i < 2; i++) {
+        GLuint s = glCreateShader(kind[i]);
+        glShaderSource(s, 1, &src[i], NULL);
+        glCompileShader(s);
+        glAttachShader(p, s);
+        glDeleteShader(s);
+    }
+    glLinkProgram(p);
+    gx_job.program = gx_finish_program((int)p);
+    glFinish();
+    if (gx_job.ctx) glfwMakeContextCurrent(NULL);
+    __atomic_store_n(&gx_job.done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static inline void gx_compile_start(const char* vs, const char* fs) {
+    if (!gx_job.ctx) {
+        GLFWwindow* main_window = glfwGetCurrentContext();
+        glfwWindowHint(0x00020004 /* GLFW_VISIBLE */, 0);
+        gx_job.ctx = glfwCreateWindow(1, 1, "", NULL, main_window);
+        glfwMakeContextCurrent(main_window);
+    }
+    gx_job.vs = strdup(vs); gx_job.fs = strdup(fs); gx_job.done = 0;
+    // without a second context the thread would have none: build here instead
+    if (!gx_job.ctx || pthread_create(&gx_job.thread, NULL, gx_compile_thread, NULL)) { gx_job.thread = 0; gx_compile_thread(NULL); }
+}
+static inline int gx_compile_done(void) { return __atomic_load_n(&gx_job.done, __ATOMIC_ACQUIRE); }
+static inline int gx_compile_result(void) {
+    if (gx_job.thread) pthread_join(gx_job.thread, NULL);
+    gx_job.thread = 0;
+    free(gx_job.vs); free(gx_job.fs);
+    return gx_job.program;
+}
+static inline int gx_program(const char* vs, const char* fs) { gx_compile_start(vs, fs); return gx_compile_result(); }
 static inline int gx_vao(void) { GLuint v; glGenVertexArrays(1, &v); return (int)v; }
 static inline int gx_fbo(void) { GLuint f; glGenFramebuffers(1, &f); return (int)f; }
 static inline int gx_cube(int size) {
