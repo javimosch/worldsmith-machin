@@ -1,0 +1,410 @@
+// Upstream's terrain bake for `terran`, driven the way src/gen/terrain/baker.js (Worldsmith, MIT) drives it:
+// coarse elevation -> hydrology -> base + river raster -> final elevation -> normals. Shaders are upstream's.
+type Passes struct { elev int  base int  norm int  seg int }
+
+type Terrain struct { prog Passes  vao int  fbo int  elev int  aux []int  base int  hydroA int  hydroB int  river int  height int  normal int  dummy int  size int }
+
+func terrain_init(dir, vs, size) (t) {
+	head := read_file(dir + "/header.glsl")
+	fvs := head + "out vec2 vUv;\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n"
+	elev := gx_program(fvs, head + load_glsl(dir, "upstream/terran-elevation.glsl"))
+	base := gx_program(fvs, head + load_glsl(dir, "upstream/baker-BASE_FS.glsl"))
+	norm := gx_program(fvs, head + load_glsl(dir, "upstream/baker-NORMAL_FS.glsl"))
+	seg := gx_program(head + load_glsl(dir, "upstream/baker-SEG_VS.glsl"), head + load_glsl(dir, "upstream/baker-SEG_FS.glsl"))
+	if elev == 0 || base == 0 || norm == 0 || seg == 0 { die("upstream shader build failed") }
+	aux := []int{}
+	i := 0
+	while i < 5 {
+		aux = append(aux, gx_texf(size, 3))
+		i = i + 1
+	}
+	t = Terrain{Passes{elev, base, norm, seg}, gx_vao(), gx_fbo(), gx_texf(size, 2), aux, gx_texf(HYDRO, 1), gx_texf(HYDRO, 1), gx_texf(HYDRO, 1), gx_texf(size, 3), gx_texf(size, 1), gx_texf(size, 1), gx_texf(4, 3), size}
+}
+
+func un(num, key) (v) {
+	v = 0.0
+	if has(num, key) { v = num[key] }
+}
+
+// T.elevationUniforms; samplers get fixed units
+func elev_uniforms(p, num, str_, layout, stage, size) {
+	tp := ly_tectonic_params(num, str_)
+	noise := int(num["noiseSeed"])
+	gx_u1ui(p, "uSeed", noise)
+	gx_u1i(p, "uCorners", 8)
+	gx_u1f(p, "uFaceSize", float(size))
+	gx_u1f(p, "uFootprint", 1.65 / float(size))
+	gx_u1i(p, "uStage", stage)
+	gx_u1f(p, "uWarp", un(num, "terrain.warp"))
+	gx_u1f(p, "uTecSize", float(layout.size))
+	gx_u4f(p, "uClimate", un(num, "climate.equatorTemp"), un(num, "climate.poleTemp"), un(num, "climate.lapseRate"), un(num, "climate.humidity"))
+	gx_u3f(p, "uSubstellar", 1.0, 0.0, 0.0)
+	gx_u1f(p, "uTidal", un(num, "display.tidallyLocked"))
+	gx_u4f(p, "uCont", un(num, "terrain.continents.coast"), un(num, "terrain.continents.shelf"), un(num, "terrain.relief.oceanDepth"), un(num, "terrain.relief.polarBias"))
+	ocean := un(num, "ocean.enabled")
+	gx_u2f(p, "uIslands", un(num, "terrain.islands.density") * ocean, un(num, "terrain.islands.archipelago") * ocean)
+	gx_u4f(p, "uRelief", un(num, "terrain.relief.hills"), un(num, "terrain.relief.highlands"), un(num, "terrain.relief.dichotomy"), un(num, "terrain.relief.roughness"))
+	r := rng_new(u32(noise ^ 0xd1c0))
+	z := 0.0
+	a := 0.0
+	r, z = rng_next(r)
+	r, a = rng_next(r)
+	z = z * 2.0 - 1.0
+	a = a * pi() * 2.0
+	q := sqrt(1.0 - z * z)
+	gx_u3f(p, "uDichoAxis", q * cos(a), z, q * sin(a))
+	gx_u4f(p, "uTecA", un(num, "terrain.tectonics.mountains"), un(num, "terrain.tectonics.trenches"), un(num, "terrain.tectonics.rifts"), un(num, "terrain.tectonics.ridges"))
+	gx_u4f(p, "uTecB", un(num, "terrain.tectonics.oldOrogens"), un(num, "terrain.tectonics.plateaus"), un(num, "terrain.mountains.sharpness"), un(num, "terrain.mountains.height"))
+	gx_u1f(p, "uTransforms", un(num, "terrain.tectonics.transforms"))
+	gx_u4f(p, "uTecW", tp.mountain_width, tp.trench_width, tp.rift_width, tp.ridge_width)
+	gx_u1f(p, "uPlateWarp", tp.warp)
+	gx_u1i(p, "uVolcanoStart", layout.starts["volcano"])
+	gx_u1i(p, "uVolcanoCount", layout.counts["volcano"])
+	gx_u1f(p, "uActivity", un(num, "terrain.volcanoes.activity"))
+	gx_u1i(p, "uCraterCount", 0)
+	gx_u1i(p, "uAtollStart", layout.starts["atoll"])
+	gx_u1i(p, "uAtollCount", layout.counts["atoll"])
+	gx_u4f(p, "uMesa", un(num, "terrain.canyons.mesas"), un(num, "terrain.canyons.terraces"), 0.045, un(num, "terrain.canyons.strata"))
+	gx_u4f(p, "uMount", un(num, "terrain.mountains.erosion"), un(num, "hydrology.rivers.depth"), un(num, "terrain.canyons.strength"), un(num, "hydrology.rivers.liquid"))
+	gx_u4f(p, "uGlac", un(num, "terrain.glaciers.amount"), un(num, "terrain.glaciers.fjords"), un(num, "surface.seaIce"), 0.0)
+	gx_u1f(p, "uOceanOn", ocean)
+	depth_ref := un(num, "hydrology.rivers.depthRef")
+	if depth_ref <= 0.0 { depth_ref = un(num, "hydrology.rivers.depth") }
+	depth_scale := 1.0
+	if depth_ref > 0.0 { depth_scale = un(num, "hydrology.rivers.depth") / depth_ref }
+	gx_u1f(p, "uRiverDepthScale", depth_scale)
+	gx_u4f(p, "uDune", un(num, "terrain.dunes.coverage"), un(num, "terrain.dunes.scale"), un(num, "terrain.dunes.height"), un(num, "terrain.dunes.global"))
+	gx_u1i(p, "uDuneType", 0)
+	gx_u1f(p, "uSalt", un(num, "terrain.saltFlats.coverage"))
+	gx_u4f(p, "uReef", un(num, "surface.reefs"), un(num, "hydrology.lakes.enabled"), un(num, "terrain.lava.seas"), un(num, "surface.sediment"))
+	gx_u1f(p, "uLakePolar", un(num, "hydrology.lakes.polar"))
+	names := []string{"uTec0", "uTec1", "uTec2", "uHydroA", "uHydroB", "uBaseSurf", "uRiver", "uLists"}
+	i := 0
+	while i < len(names) {
+		gx_u1i(p, names[i], i)
+		i = i + 1
+	}
+}
+
+// Smooths the grid-aligned river segments into meandering splines (baker.js refineRivers).
+// segs: 8 floats per segment (a, b, widthA, widthB). Returns two float32 buffers and the count.
+func refine_rivers(segs) (pa, pb, count) {
+	n := len(segs) / 8
+	nodes := make(map[string]int)
+	px := []float{}
+	py := []float{}
+	pz := []float{}
+	width := []float{}
+	recv := []int{}
+	donor := []int{}
+	from := []int{}
+	to := []int{}
+	wa := []float{}
+	wb := []float{}
+	s := 0
+	while s < n {
+		o := s * 8
+		ends := []int{}
+		e := 0
+		while e < 2 {
+			x := segs[o + e * 3]
+			y := segs[o + e * 3 + 1]
+			z := segs[o + e * 3 + 2]
+			key := str(int(floor(x * 100000.0 + 0.5))) + "," + str(int(floor(y * 100000.0 + 0.5))) + "," + str(int(floor(z * 100000.0 + 0.5)))
+			w := segs[o + 6 + e]
+			i := 0
+			if has(nodes, key) {
+				i = nodes[key]
+				if w > width[i] { width[i] = w }
+			} else {
+				i = len(px)
+				nodes[key] = i
+				px = append(px, x)
+				py = append(py, y)
+				pz = append(pz, z)
+				width = append(width, w)
+				recv = append(recv, 0 - 1)
+				donor = append(donor, 0 - 1)
+			}
+			ends = append(ends, i)
+			e = e + 1
+		}
+		i := ends[0]
+		j := ends[1]
+		if i != j {
+			recv[i] = j
+			if donor[j] < 0 || width[i] > width[donor[j]] { donor[j] = i }
+			from = append(from, i)
+			to = append(to, j)
+			wa = append(wa, segs[o + 6])
+			wb = append(wb, segs[o + 7])
+		}
+		s = s + 1
+	}
+	it := 0
+	while it < 2 {
+		nx := []float{}
+		ny := []float{}
+		nz := []float{}
+		i := 0
+		while i < len(px) {
+			r := recv[i]
+			d := donor[i]
+			if r < 0 || d < 0 {
+				nx = append(nx, px[i])
+				ny = append(ny, py[i])
+				nz = append(nz, pz[i])
+			} else {
+				v := v3norm(px[i] * 2.0 + px[r] + px[d], py[i] * 2.0 + py[r] + py[d], pz[i] * 2.0 + pz[r] + pz[d])
+				nx = append(nx, v.x)
+				ny = append(ny, v.y)
+				nz = append(nz, v.z)
+			}
+			i = i + 1
+		}
+		px = nx
+		py = ny
+		pz = nz
+		it = it + 1
+	}
+	pa = alloc(len(from) * 3 * 16 + 16)
+	pb = alloc(len(from) * 3 * 16 + 16)
+	count = 0
+	k := 0
+	while k < len(from) {
+		i := from[k]
+		j := to[k]
+		p1 := V3{px[i], py[i], pz[i]}
+		p2 := V3{px[j], py[j], pz[j]}
+		p0 := V3{p1.x * 2.0 - p2.x, p1.y * 2.0 - p2.y, p1.z * 2.0 - p2.z}
+		if donor[i] >= 0 { p0 = V3{px[donor[i]], py[donor[i]], pz[donor[i]]} }
+		p3 := V3{p2.x * 2.0 - p1.x, p2.y * 2.0 - p1.y, p2.z * 2.0 - p1.z}
+		if recv[j] >= 0 { p3 = V3{px[recv[j]], py[recv[j]], pz[recv[j]]} }
+		prev := p1
+		step := 1
+		while step <= 3 {
+			q := p2
+			if step < 3 {
+				t := float(step) / 3.0
+				q = v3norm(catmull(p0.x, p1.x, p2.x, p3.x, t), catmull(p0.y, p1.y, p2.y, p3.y, t), catmull(p0.z, p1.z, p2.z, p3.z, t))
+			}
+			put4(pa, count, prev, wa[k] + (wb[k] - wa[k]) * float(step - 1) / 3.0)
+			put4(pb, count, q, wa[k] + (wb[k] - wa[k]) * float(step) / 3.0)
+			prev = q
+			count = count + 1
+			step = step + 1
+		}
+		k = k + 1
+	}
+}
+
+func catmull(a, b, c, d, t) (v) {
+	t2 := t * t
+	v = 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t2 * t)
+}
+
+func put4(buf, i, v, w) {
+	poke_f32(buf, i * 16, v.x)
+	poke_f32(buf, i * 16 + 4, v.y)
+	poke_f32(buf, i * 16 + 8, v.z)
+	poke_f32(buf, i * 16 + 12, w)
+}
+
+// FACE_AXES of baker.js: u axis, v axis, normal
+func seg_axes(p, f) {
+	ax := []float{0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0}
+	gx_u3f(p, "uU", ax[f * 9], ax[f * 9 + 1], ax[f * 9 + 2])
+	gx_u3f(p, "uV", ax[f * 9 + 3], ax[f * 9 + 4], ax[f * 9 + 5])
+	gx_u3f(p, "uN", ax[f * 9 + 6], ax[f * 9 + 7], ax[f * 9 + 8])
+}
+
+func target(t, face, size, n, a, b, c, d, e, f) {
+	if gx_faces(t.fbo, face, size, n, a, b, c, d, e, f) == 0 { die("framebuffer incomplete") }
+}
+
+// returns the number of river segments
+func terrain_bake(t, num, str_) (segments) {
+	p := t.prog
+	layout := ly_build(num, str_)
+	lists := gx_tex2d(layout.list_width, layout.list_height, layout.list_data)
+	free(layout.list_data)
+	tec := []int{}
+	k := 0
+	while k < 3 {
+		tex := gx_texf(layout.size, 1)
+		f := 0
+		while f < 6 {
+			gx_upload_rgba(tex, f, layout.size, layout.faces[k * 6 + f])
+			free(layout.faces[k * 6 + f])
+			f = f + 1
+		}
+		tec = append(tec, tex)
+		k = k + 1
+	}
+
+	// ---- stage 0: coarse elevation at the hydrology resolution
+	n := HYDRO
+	coarse := gx_texf(n, 2)
+	scratch := []int{}
+	k = 0
+	while k < 5 {
+		scratch = append(scratch, gx_texf(n, 3))
+		k = k + 1
+	}
+	gx_use(p.elev)
+	elev_uniforms(p.elev, num, str_, layout, 0, n)
+	bind_elev(t, tec, lists, false)
+	elevation := []float{}
+	buf := alloc(n * n * 4)
+	face := 0
+	while face < 6 {
+		target(t, face, n, 6, coarse, scratch[0], scratch[1], scratch[2], scratch[3], scratch[4])
+		gx_u1i(p.elev, "uFace", face)
+		gx_draw_tiled(t.vao, n, 128)
+		gx_read_r(n, buf)
+		i := 0
+		while i < n * n {
+			elevation = append(elevation, float(peek_f32(buf, i * 4)))
+			i = i + 1
+		}
+		face = face + 1
+	}
+	free(buf)
+
+	// ---- hydrology on the CPU, uploaded as two fields
+	out := hy_run(n, elevation, num, str_)
+	a := alloc(n * n * 16)
+	b := alloc(n * n * 16)
+	face = 0
+	while face < 6 {
+		i := 0
+		while i < n * n {
+			c := face * n * n + i
+			lake := out.lake[c] > 0.0 - 9.0
+			level := 0.0
+			wet := 0.0
+			if lake {
+				level = out.lake[c]
+				wet = 1.0
+			}
+			poke_f32(a, i * 16, out.delta[c])
+			poke_f32(a, i * 16 + 4, level)
+			poke_f32(a, i * 16 + 8, wet)
+			poke_f32(b, i * 16, out.temperature[c])
+			poke_f32(b, i * 16 + 4, out.moisture[c])
+			poke_f32(b, i * 16 + 8, out.flow[c])
+			poke_f32(b, i * 16 + 12, out.playa[c])
+			i = i + 1
+		}
+		gx_upload_rgba(t.hydroA, face, n, a)
+		gx_upload_rgba(t.hydroB, face, n, b)
+		face = face + 1
+	}
+	free(a)
+	free(b)
+
+	// ---- eroded base elevation and its gradient
+	gx_use(p.base)
+	gx_u1f(p.base, "uFaceSize", float(n))
+	gx_u1f(p.base, "uSeaLevel", out.seaLevel)
+	gx_bind_cube(0, coarse)
+	gx_bind_cube(1, t.hydroA)
+	gx_u1i(p.base, "uElev", 0)
+	gx_u1i(p.base, "uHydroA", 1)
+	face = 0
+	while face < 6 {
+		target(t, face, n, 1, t.base, 0, 0, 0, 0, 0)
+		gx_u1i(p.base, "uFace", face)
+		gx_draw(t.vao)
+		face = face + 1
+	}
+
+	// ---- river raster
+	pa := 0
+	pb := 0
+	pa, pb, segments = refine_rivers(out.rivers)
+	mesh := gx_segments(pa, pb, segments)
+	free(pa)
+	free(pb)
+	gx_use(p.seg)
+	rw := un(num, "hydrology.rivers.width")
+	gx_u1f(p.seg, "uMode", 0.0)
+	gx_u1f(p.seg, "uWidthScale", rw)
+	canyon := un(num, "terrain.canyons.strength")
+	gx_u1f(p.seg, "uValleyScale", 1.0 + 1.6 * canyon)
+	gx_u1f(p.seg, "uFootScale", 1.0)
+	gx_u1f(p.seg, "uFaceSize", float(t.size))
+	face = 0
+	while face < 6 {
+		target(t, face, t.size, 1, t.river, 0, 0, 0, 0, 0)
+		gx_u1i(p.seg, "uFace", face)
+		seg_axes(p.seg, face)
+		gx_draw_segments(mesh, segments)
+		face = face + 1
+	}
+
+	// ---- stage 1: final elevation and masks
+	gx_use(p.elev)
+	elev_uniforms(p.elev, num, str_, layout, 1, t.size)
+	gx_u1f(p.elev, "uSeaLevel", out.seaLevel)
+	gx_u1f(p.elev, "uHydroSize", float(n))
+	bind_elev(t, tec, lists, true)
+	face = 0
+	while face < 6 {
+		target(t, face, t.size, 6, t.elev, t.aux[0], t.aux[1], t.aux[2], t.aux[3], t.aux[4])
+		gx_u1i(p.elev, "uFace", face)
+		gx_draw_tiled(t.vao, t.size, 256)
+		gx_finish()
+		face = face + 1
+	}
+
+	// ---- visible height and normals
+	gx_use(p.norm)
+	hs := un(num, "terrain.heightScale")
+	gx_u1f(p.norm, "uFaceSize", float(t.size))
+	gx_u1f(p.norm, "uOcean", un(num, "ocean.enabled"))
+	gx_u1f(p.norm, "uScale", hs * un(num, "terrain.normalStrength"))
+	gx_u1f(p.norm, "uHeightScale", hs)
+	gx_u1f(p.norm, "uAOGain", 1.6)
+	gx_bind_cube(0, t.elev)
+	gx_u1i(p.norm, "uElev", 0)
+	face = 0
+	while face < 6 {
+		target(t, face, t.size, 2, t.height, t.normal, 0, 0, 0, 0)
+		gx_u1i(p.norm, "uFace", face)
+		gx_draw(t.vao)
+		face = face + 1
+	}
+
+	gx_drop(lists)
+	gx_drop(coarse)
+	k = 0
+	while k < 3 {
+		gx_drop(tec[k])
+		k = k + 1
+	}
+	k = 0
+	while k < 5 {
+		gx_drop(scratch[k])
+		k = k + 1
+	}
+}
+
+// units follow the name list in elev_uniforms; stage 0 gets a dummy where it must not read its own targets
+func bind_elev(t, tec, lists, final) {
+	gx_bind_cube(0, tec[0])
+	gx_bind_cube(1, tec[1])
+	gx_bind_cube(2, tec[2])
+	if final {
+		gx_bind_cube(3, t.hydroA)
+		gx_bind_cube(4, t.hydroB)
+		gx_bind_cube(5, t.base)
+		gx_bind_cube(6, t.river)
+	} else {
+		gx_bind_cube(3, t.dummy)
+		gx_bind_cube(4, t.dummy)
+		gx_bind_cube(5, t.dummy)
+		gx_bind_cube(6, t.dummy)
+	}
+	gx_bind_2d(7, lists)
+}

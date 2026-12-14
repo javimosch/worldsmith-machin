@@ -70,6 +70,76 @@ static inline void gx_draw(int vao) { glBindVertexArray(vao); glDrawArrays(GL_TR
 // hand the context back to raylib
 static inline void gx_end(void) { glBindVertexArray(0); glUseProgram(0); glActiveTexture(GL_TEXTURE0); glEnable(GL_BLEND); }
 static inline void gx_finish(void) { glFinish(); }
+// ---- generic targets for upstream's passes. fmt: 0 rgba32f, 1 rgba16f, 2 r32f, 3 rgba8
+static inline int gx_texf(int size, int fmt) {
+    static const GLenum in[4] = { GL_RGBA32F, GL_RGBA16F, GL_R32F, GL_RGBA8 };
+    int t = gx_cube(size);
+    for (int i = 0; i < 6; i++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, in[fmt], size, size, 0, fmt == 2 ? GL_RED : GL_RGBA, fmt == 3 ? GL_UNSIGNED_BYTE : GL_FLOAT, NULL);
+    return t;
+}
+static inline void gx_upload_rgba(int tex, int face, int size, const void* data) {
+    glBindTexture(GL_TEXTURE_CUBE_MAP, tex);
+    glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, size, size, GL_RGBA, GL_FLOAT, data);
+}
+static inline int gx_tex2d(int w, int h, const void* data) {
+    GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, w, h, 0, GL_RGBA, GL_FLOAT, data);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return (int)t;
+}
+static inline void gx_drop(int tex) { GLuint t = tex; glDeleteTextures(1, &t); }
+// colour targets of one cube face; unused slots are 0
+static inline int gx_faces(int fbo, int face, int size, int n, int t0, int t1, int t2, int t3, int t4, int t5) {
+    int t[6] = { t0, t1, t2, t3, t4, t5 };
+    GLenum bufs[6];
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    for (int i = 0; i < 6; i++) {
+        bufs[i] = GL_COLOR_ATTACHMENT0 + i;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, i < n ? t[i] : 0, 0);
+    }
+    glDrawBuffers(n, bufs);
+    glViewport(0, 0, size, size);
+    glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+// heavy shaders are drawn in tiles so that no single draw stalls the GPU
+static inline void gx_draw_tiled(int vao, int size, int tile) {
+    glEnable(GL_SCISSOR_TEST);
+    glBindVertexArray(vao);
+    for (int y = 0; y < size; y += tile)
+        for (int x = 0; x < size; x += tile) { glScissor(x, y, tile, tile); glDrawArrays(GL_TRIANGLES, 0, 3); glFlush(); }
+    glDisable(GL_SCISSOR_TEST);
+}
+static inline void gx_read_r(int size, void* out) { glReadBuffer(GL_COLOR_ATTACHMENT0); glReadPixels(0, 0, size, size, GL_RED, GL_FLOAT, out); }
+static inline void gx_u1ui(int p, const char* n, long long x) { glUniform1ui(glGetUniformLocation(p, n), (GLuint)x); }
+static inline void gx_u2f(int p, const char* n, double x, double y) { glUniform2f(glGetUniformLocation(p, n), (float)x, (float)y); }
+static inline void gx_u4f(int p, const char* n, double x, double y, double z, double w) { glUniform4f(glGetUniformLocation(p, n), (float)x, (float)y, (float)z, (float)w); }
+static inline void gx_bind_2d(int unit, int tex) { glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(GL_TEXTURE_2D, tex); }
+// ---- instanced segment quads (rivers): a and b are count*4 floats
+static inline int gx_segments(const void* a, const void* b, int count) {
+    static const float quad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    static GLuint vao, vbo[3];
+    if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(3, vbo); }
+    glBindVertexArray(vao);
+    const void* data[3] = { quad, a, b };
+    for (int i = 0; i < 3; i++) {
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[i]);
+        glBufferData(GL_ARRAY_BUFFER, i ? (GLsizeiptr)count * 16 : (GLsizeiptr)sizeof quad, data[i], GL_STATIC_DRAW);
+        glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i, i ? 4 : 2, GL_FLOAT, GL_FALSE, 0, 0);
+        glVertexAttribDivisor(i, i ? 1 : 0);
+    }
+    glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return (int)vao;
+}
+static inline void gx_draw_segments(int vao, int count) {
+    glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND); glBlendEquation(GL_MAX); glBlendFunc(GL_ONE, GL_ONE);
+    glBindVertexArray(vao);
+    if (count > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
+    glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDisable(GL_BLEND);
+}
 static inline int gx_error(void) { return (int)glGetError(); }
 static inline const char* gx_renderer(void) { return (const char*)glGetString(GL_RENDERER); }
 #endif

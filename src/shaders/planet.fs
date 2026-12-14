@@ -1,10 +1,11 @@
 // The baked planet: surface, rivers, clouds with shadows, single-scattering atmosphere, ACES tone mapping.
 #include "noise"
+#include "terra-sample"
 in vec2 vUv;
 out vec4 oColor;
-uniform samplerCube uData, uNormal, uRiver, uCloud;
+uniform samplerCube uData, uNormal, uRiver, uCloud, uClimateMap, uMask;
 uniform vec3 uCamPos, uRight, uUp, uForward, uSunDir;
-uniform float uTanHalfFov, uAspect, uSea, uSpin;
+uniform float uTanHalfFov, uAspect, uSpin, uLapse;
 uniform int uSeed;
 
 const float R_ATMO = 1.045, R_CLOUD = 1.009;
@@ -64,10 +65,10 @@ vec3 landColor(vec3 p, float h, float moist, float temp, float mount) {
 }
 
 vec3 surface(vec3 p, vec3 rd) {
-  vec4 d = texture(uData, p);
-  float h = d.x - uSea;
+  float h = texture(uData, p).r;                       // upstream's final elevation, relative to sea level
   uint s = uint(uSeed);
-  float temp = clamp(1.04 - 1.08 * p.y * p.y - 0.12 * abs(p.y) - max(h, 0.0) * 0.55 + 0.1 * fbm(p * 6.0, 4, 0.5, s), 0.0, 1.0);
+  vec4 cl = texture(uClimateMap, p);                   // upstream's hydrology: temperature (C), moisture
+  float temp = clamp((cl.r - uLapse * max(h, 0.0) + 14.0) / 42.0 + 0.07 * fbm(p * 6.0, 4, 0.5, s), 0.0, 1.0);
   bool sea = h <= 0.0;
   vec3 n = p, albedo;
   float gloss = 0.0;
@@ -79,12 +80,12 @@ vec3 surface(vec3 p, vec3 rd) {
     albedo = mix(albedo, vec3(0.6, 0.66, 0.74), ice);
     gloss *= 1.0 - ice;
   } else {
-    n = normalize(texture(uNormal, p).xyz);
-    albedo = landColor(p, h, d.y, temp, d.z);
-    vec3 warp = 0.0022 * fbmVec(p * 90.0, 3, s + 4u);
-    float river = smoothstep(0.12, 0.55, texture(uRiver, normalize(p + warp)).r);
+    n = normalize(texture(uNormal, p).xyz * 2.0 - 1.0);
+    albedo = landColor(p, h, cl.g, temp, texture(uMask, p).r);
+    vec3 q = riverWarp(p, s);
+    float river = smoothstep(0.1, 0.6, texture(uRiver, q).r);
     if (temp > 0.16) {
-      albedo = mix(albedo, albedo * vec3(0.55, 0.9, 0.45), smoothstep(0.02, 0.35, texture(uRiver, p).r) * 0.5);
+      albedo = mix(albedo, albedo * vec3(0.55, 0.9, 0.45), texture(uRiver, q).g * 0.45);
       albedo = mix(albedo, vec3(0.008, 0.05, 0.075), river * 0.85);
       gloss = river * 0.6;
     }

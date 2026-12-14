@@ -4,17 +4,17 @@
 const fs = require('fs'), path = require('path');
 const load = require('./upstream');
 
-// [name, size, spec type, seed, spec overrides, elevation offset]
+// [name, size, spec type, seed, spec overrides, drainage size, drainage minCells]
 const CASES = [
-  ['terran32', 32, 'terran', 7, {}],
-  ['terran64', 64, 'terran', 1, {}],
-  ['tidal64', 64, 'terran', 2, { 'display.tidallyLocked': true }],
-  ['dry64', 64, 'terran', 3, { 'terrain.canyons.strength': 0.5 }],
-  ['lava64', 64, 'terran', 4, { 'ocean.enabled': false, 'terrain.lava.enabled': true }],
-  ['nosea64', 64, 'terran', 5, { 'ocean.enabled': false }],
-  ['talus64', 64, 'terran', 6, { 'hydrology.erosion.talus': 1.5, 'hydrology.lakes.minCells': 1 }],
-  ['terran160', 160, 'terran', 8, {}],
-  ['terran256', 256, 'terran', 7, {}],
+  ['terran32', 32, 'terran', 7, {}, 64, 4],
+  ['terran64', 64, 'terran', 1, {}, 64, 4],
+  ['tidal64', 64, 'terran', 2, { 'display.tidallyLocked': true }, 128, 4],
+  ['dry64', 64, 'terran', 3, { 'terrain.canyons.strength': 0.5 }, 96, 4],
+  ['lava64', 64, 'terran', 4, { 'ocean.enabled': false, 'terrain.lava.enabled': true, 'hydrology.rivers.liquid': false }, 64, 4],
+  ['nosea64', 64, 'terran', 5, { 'ocean.enabled': false }, 128, 4],
+  ['talus64', 64, 'terran', 6, { 'hydrology.erosion.talus': 1.5, 'hydrology.lakes.minCells': 1 }, 64, 0],
+  ['terran160', 160, 'terran', 8, {}, 256, 4],
+  ['terran256', 256, 'terran', 7, {}, 512, 4],
 ];
 
 // value noise on the cube directions: + - * / sqrt and integer hashing only
@@ -48,7 +48,7 @@ function elevation(size, seed) {
   const WS = await load();
   // the worker body, rebuilt outside the vm context: the same code, several times faster than through vm globals
   const core = new Function(`return (${WS.gen.terrain.hydrologyCore.toString()})()`)();
-  for (const [name, size, type, seed, over] of CASES) {
+  for (const [name, size, type, seed, over, dsize, minCells] of CASES) {
     if (only.length && !only.includes(name)) continue;
     const spec = WS.gen.createSpec(type, seed);
     for (const [k, v] of Object.entries(over)) {
@@ -94,6 +94,15 @@ function elevation(size, seed) {
     for (const f of ['delta', 'lake', 'flow', 'temperature', 'moisture', 'playa', 'rivers']) put(`${f}.txt`, o[f]);
     put('scalars.txt', [o.seaLevel, o.datum, o.stats.landFraction, o.stats.lakeFraction, o.stats.meanTemperature, o.stats.riverSegments]);
     put('size.txt', [size]);
+    // runDrainage as baker.js calls it, on a synthetic final height; talus64 is all land (no outlets)
+    const height = elevation(dsize, seed * 7919);
+    for (let i = 0; i < height.length; i++) height[i] += (name === 'talus64' ? 2 : 0) - o.seaLevel;
+    const t1 = performance.now();
+    const d = core.drainage({ size: dsize, height, hydroSize: size, moisture: o.moisture, seed: spec.noiseSeed & 0x7fffffff, dry: !hp.rivers.liquid, minCells });
+    console.log(`${name}: drainage ${dsize} js ${(performance.now() - t1).toFixed(0)} ms, ${d.count} segments`);
+    put('d_height.txt', height);
+    for (const f of ['flow', 'fan', 'prov', 'basin', 'segA', 'segB']) put(`d_${f}.txt`, d[f]);
+    put('d_scalars.txt', [dsize, minCells, d.count]);
     let lakes = 0, playas = 0;
     for (let i = 0; i < o.lake.length; i++) { if (o.lake[i] > -9) lakes++; if (o.playa[i] > 0) playas++; }
     console.log(`${name}: js ${ms.toFixed(0)} ms, ${o.stats.riverSegments} segments, ${lakes} lake cells, ${playas} playa cells, sea ${o.seaLevel.toFixed(4)}`);

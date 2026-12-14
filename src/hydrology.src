@@ -64,6 +64,36 @@ func hy_hypot3(a, b, c) (r) {
 	}
 }
 
+// fdlibm exp, which V8 uses for Math.exp; glibc's differs by an ulp on some inputs
+func hy_exp(x) (r) {
+	hi := 0.0
+	lo := 0.0
+	k := 0
+	y := x
+	if abs(x) > 0.34657359027997264 {
+		sign := 1.0
+		if x < 0.0 { sign = 0.0 - 1.0 }
+		if abs(x) < 1.0397207708399179 {
+			k = int(sign)
+		} else {
+			k = int(1.4426950408889634 * x + sign * 0.5)
+		}
+		hi = x - float(k) * 0.6931471803691238
+		lo = float(k) * 0.00000000019082149292705877
+		y = hi - lo
+	} else if abs(x) < 0.000000003725290298461914 {
+		r = 1.0 + x
+		return
+	}
+	t := y * y
+	c := y - t * (0.16666666666666602 + t * ((0.0 - 0.0027777777777015593) + t * (0.00006613756321437934 + t * ((0.0 - 0.0000016533902205465252) + t * 0.000000041381367970572385))))
+	if k == 0 {
+		r = 1.0 - ((y * c) / (c - 2.0) - y)
+		return
+	}
+	r = (1.0 - ((lo - (y * c) / (2.0 - c)) - hi)) * pow(2.0, float(k))
+}
+
 func hy_dirOf(face, s, t) (d) {
 	u := s * 2.0 - 1.0
 	v := t * 2.0 - 1.0
@@ -498,12 +528,12 @@ func hy_climate(p, g, h, sea, datum) (moist) {
 		f := 1.0
 		if p.tidal {
 			cs := x * p.sx + y * p.sy + z * p.sz
-			f = 1.0 + 1.6 * exp(0.0 - pow(acos(hy_clamp(cs, 0.0 - 1.0, 1.0)) / d2r / 28.0, 2.0)) - 0.4 * hy_sstep(0.1, 0.0 - 0.4, cs)
+			f = 1.0 + 1.6 * hy_exp(0.0 - pow(acos(hy_clamp(cs, 0.0 - 1.0, 1.0)) / d2r / 28.0, 2.0)) - 0.4 * hy_sstep(0.1, 0.0 - 0.4, cs)
 		} else {
 			la := abs(asin(hy_clamp(y, 0.0 - 1.0, 1.0)) / d2r) + 15.0 * hy_fbm3(x * 1.7, y * 1.7, z * 1.7, 3, p.seed + 77) + 5.0 * hy_fbm3(x * 4.3, y * 4.3, z * 4.3, 3, p.seed + 78)
 			sector := hy_sstep(0.0 - 0.16, 0.2, hy_fbm3(x * 1.25, y * 0.6, z * 1.25, 3, p.seed + 80))
 			sub := hy_clamp(1.5 - 1.4 * p.humidity, 0.2, 1.1) * hy_clamp(1.0 + 2.0 * hy_fbm3(x * 2.6, y * 2.6, z * 2.6, 3, p.seed + 79), 0.2, 1.6) * (0.2 + 1.35 * sector)
-			f = 1.0 + 1.25 * exp(0.0 - pow(la / p.itcz, 2.0)) - sub * exp(0.0 - pow((la - 27.0) / 10.0, 2.0)) + 0.45 * exp(0.0 - pow((la - 52.0) / 12.0, 2.0)) - 0.35 * hy_sstep(64.0, 88.0, la)
+			f = 1.0 + 1.25 * hy_exp(0.0 - pow(la / p.itcz, 2.0)) - sub * hy_exp(0.0 - pow((la - 27.0) / 10.0, 2.0)) + 0.45 * hy_exp(0.0 - pow((la - 52.0) / 12.0, 2.0)) - 0.35 * hy_sstep(64.0, 88.0, la)
 		}
 		latF[i] = hy_f32(hy_max(0.08, f))
 	}
@@ -561,7 +591,7 @@ func hy_climate(p, g, h, sea, datum) (moist) {
 		i = i + 1
 		if !(i < n) { break }
 		x := rain[i] / hy_max(0.00001, ref)
-		moist[i] = hy_f32(hy_clamp((1.0 - exp((0.0 - x) * 1.25)) * (0.25 + 1.35 * p.humidity), 0.0, 1.0))
+		moist[i] = hy_f32(hy_clamp((1.0 - hy_exp((0.0 - x) * 1.25)) * (0.25 + 1.35 * p.humidity), 0.0, 1.0))
 	}
 	hy_blur(g, moist, 3)
 	i := (0) - 1
@@ -1158,3 +1188,339 @@ func hy_core(N, elevation, p) (out) {
 	}
 	out = HyOut{N, outSea, outDatum, delta, lake, flow, temperature, moisture, playa, segs, land / asum, float(lakeCells) / float(n), tsum / asum, len(segs) / 8}
 }
+
+// ---------------------------------------------------------------- geology drivers (runDrainage)
+// flow, fan, prov, basin: one value per cell. segA/segB: 4 floats per channel segment (xyz, width).
+type HyDrain struct { size int  flow []float  fan []float  prov []float  basin []float  segA []float  segB []float  count int }
+
+// inputs as baker.js drainage(): height is the final elevation minus sea level at size N, moisture is HyOut.moisture
+// at hydroSize H, the seed and the dry flag come from the spec; Baker passes minCells 4
+func hy_drainage(size, height, hydroSize, moisture, num, str_) (out) {
+	seed := int(hy_num(num, str_, "noiseSeed", 0.0)) & 2147483647
+	dry := hy_num(num, str_, "hydrology.rivers.liquid", 0.0) == 0.0
+	out = hy_drain_core(size, height, hydroSize, moisture, seed, dry, 4.0)
+}
+
+func hy_drain_core(N, height, H, moisture, seed, dry, minCells) (out) {
+	hy_f32buf = alloc(8)
+	g := hy_grid(N)
+	gh := hy_grid(H)
+	n := g.n
+	dirs := g.dirs
+	nb := g.nb
+	dist := g.dist
+	h := make([]float, n)
+	wet := make([]float, gh.n)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		h[i] = hy_f32(height[i])
+	}
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < gh.n) { break }
+		wet[i] = hy_f32(moisture[i])
+	}
+	isOutlet := make([]bool, n)
+	outlets := 0
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if h[i] < 0.0 {
+			isOutlet[i] = true
+			outlets = outlets + 1
+		}
+	}
+	if outlets == 0 {
+		lowest := 0
+		i := (1) - 1
+		while true {
+			i = i + 1
+			if !(i < n) { break }
+			if h[i] < h[lowest] { lowest = i }
+		}
+		isOutlet[lowest] = true
+	}
+	filled := hy_priorityFlood(g, h, isOutlet, 2e-6)
+	rec, rlen := hy_receivers(g, filled, isOutlet, seed + 4242)
+	order, count := hy_stackOrder(n, rec)
+	rain := make([]float, n)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		rain[i] = 1.0
+		if !dry { rain[i] = hy_f32(0.15 + 1.6 * hy_clamp(hy_bilinear(gh, wet, dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2]), 0.0, 1.0)) }
+	}
+	A := hy_accumulate(g, order, count, rec, rain)
+	cell := 4.0 * pi() / float(n)
+	// slopes on the filled surface and their land quantiles
+	slope := make([]float, n)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		best := 0.0
+		k := (0) - 1
+		while true {
+			k = k + 1
+			if !(k < 8) { break }
+			m := nb[i * 8 + k]
+			v := (filled[i] - filled[m]) / dist[i * 8 + k]
+			if v > best { best = v }
+		}
+		slope[i] = hy_f32(best)
+	}
+	sample := make([]float, 0, n / 37 + 1)
+	i := (0) - 37
+	while true {
+		i = i + 37
+		if !(i < n) { break }
+		if !isOutlet[i] { sample = append(sample, slope[i]) }
+	}
+	sample = sort(sample)
+	dLo := hy_sample(sample, 0.3)
+	dHi := hy_sample(sample, 0.68)
+	eLo := hy_sample(sample, 0.62)
+	eHi := hy_sample(sample, 0.93) + 0.000001
+	// counting sort of the filled height, highest first
+	lo := 1e300
+	hi := 0.0 - 1e300
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if filled[i] < lo { lo = filled[i] }
+		if filled[i] > hi { hi = filled[i] }
+	}
+	B := 1048576
+	sc := float(B - 1) / hy_max(1e-9, hi - lo)
+	bins := make([]int, B + 1)
+	flowOrder := make([]int, n)
+	key := make([]int, n)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		key[i] = B - 1 - int((filled[i] - lo) * sc)
+		bins[key[i] + 1] = bins[key[i] + 1] + 1
+	}
+	b := (0) - 1
+	while true {
+		b = b + 1
+		if !(b < B) { break }
+		bins[b + 1] = bins[b + 1] + bins[b]
+	}
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		b := key[i]
+		flowOrder[bins[b]] = i
+		bins[b] = bins[b] + 1
+	}
+	// multiple-flow-direction sediment routing
+	Qs := make([]float, n)
+	Qz := make([]float, n)
+	fan := make([]float, n)
+	prov := make([]float, n)
+	plume := make([]float, n)
+	w := make([]float, 8)
+	k := (0) - 1
+	while true {
+		k = k + 1
+		if !(k < n) { break }
+		i := flowOrder[k]
+		if isOutlet[i] { continue }
+		source := hy_sstep(eLo, eHi, slope[i])
+		q := Qs[i] + source
+		z := Qz[i] + source * h[i]
+		zm := h[i]
+		if q > 0.00001 { zm = z / q }
+		dep := 0.3
+		if !(filled[i] - h[i] > 0.0003) { dep = 0.2 * (1.0 - hy_sstep(dLo, dHi, slope[i])) + 0.004 }
+		fan[i] = hy_f32(q * dep)
+		prov[i] = hy_f32(zm)
+		q = q * (1.0 - dep)
+		sum := 0.0
+		j := (0) - 1
+		while true {
+			j = j + 1
+			if !(j < 8) { break }
+			m := nb[i * 8 + j]
+			v := (filled[i] - filled[m]) / dist[i * 8 + j]
+			w[j] = 0.0
+			if v > 0.0 { w[j] = v * sqrt(v) }
+			sum = sum + w[j]
+		}
+		if sum <= 0.0 { continue }
+		j := (0) - 1
+		while true {
+			j = j + 1
+			if !(j < 8) { break }
+			if w[j] > 0.0 {
+				m := nb[i * 8 + j]
+				part := q * w[j] / sum
+				Qs[m] = hy_f32(Qs[m] + part)
+				Qz[m] = hy_f32(Qz[m] + part * zm)
+			}
+		}
+	}
+	flow := make([]float, n)
+	basin := make([]float, n)
+	l0 := log(2.0)
+	l1 := log(1500.0)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if !isOutlet[i] {
+			flow[i] = hy_f32(hy_clamp((log(hy_max(1e-9, A[i] / cell)) - l0) / (l1 - l0), 0.0, 1.0))
+			basin[i] = hy_f32(filled[i] - h[i])
+		}
+		fan[i] = hy_f32(1.0 - hy_exp((0.0 - fan[i]) / 1.1))
+	}
+	// sea cells: river mouths spread a sediment plume over the neighbouring water
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if isOutlet[i] || rec[i] == i || !isOutlet[rec[i]] { continue }
+		pv := hy_clamp((log(A[i] / cell) - log(25.0)) / log(60.0), 0.0, 1.0)
+		if pv > plume[rec[i]] { plume[rec[i]] = hy_f32(pv) }
+	}
+	pa := plume
+	pb := make([]float, n)
+	it := (0) - 1
+	while true {
+		it = it + 1
+		if !(it < 9) { break }
+		c := (0) - 1
+		while true {
+			c = c + 1
+			if !(c < n) { break }
+			if !isOutlet[c] {
+				pb[c] = 0.0
+				continue
+			}
+			top := pa[c]
+			k := (0) - 1
+			while true {
+				k = k + 1
+				if !(k < 8) { break }
+				top = hy_max(top, pa[nb[c * 8 + k]] * 0.82)
+			}
+			pb[c] = hy_f32(top)
+		}
+		swap := pa
+		pa = pb
+		pb = swap
+	}
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if isOutlet[i] {
+			fan[i] = pa[i]
+			prov[i] = h[i]
+		}
+	}
+	hy_blur(g, fan, 2)
+	hy_blur(g, prov, 3)
+	hy_blur(g, flow, 1)
+	hy_blur(g, basin, 1)
+	// channel segments, smoothed along the network and given a little meander
+	cells := minCells
+	if cells == 0.0 { cells = 7.0 }
+	minA := cells * cell
+	donor := make([]int, n)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		donor[i] = 0 - 1
+	}
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		m := rec[i]
+		if m != i && (donor[m] < 0 || A[i] > A[donor[m]]) { donor[m] = i }
+	}
+	pos := make([]float, n * 3)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n * 3) { break }
+		pos[i] = dirs[i]
+	}
+	jit := 0.9 / float(N)
+	moved := make([]float, 3)
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		m := rec[i]
+		d := donor[i]
+		if m == i || A[i] <= minA * 0.5 { continue }
+		c := (0) - 1
+		while true {
+			c = c + 1
+			if !(c < 3) { break }
+			own := dirs[i * 3 + c]
+			v := own
+			if d >= 0 { v = (own * 2.0 + dirs[m * 3 + c] + dirs[d * 3 + c]) / 4.0 }
+			moved[c] = v + (hy_hash(i * 3 + c, seed + 91) - 0.5) * jit * 2.0
+		}
+		l := hy_hypot3(moved[0], moved[1], moved[2])
+		pos[i * 3] = hy_f32(moved[0] / l)
+		pos[i * 3 + 1] = hy_f32(moved[1] / l)
+		pos[i * 3 + 2] = hy_f32(moved[2] / l)
+	}
+	ns := 0
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		if !isOutlet[i] && rec[i] != i && A[i] > minA { ns = ns + 1 }
+	}
+	segA := make([]float, ns * 4)
+	segB := make([]float, ns * 4)
+	s := 0
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < n) { break }
+		m := rec[i]
+		if isOutlet[i] || m == i || A[i] <= minA { continue }
+		wa := hy_chanWidth(A[i], minA)
+		wb := wa
+		if !isOutlet[m] { wb = hy_chanWidth(A[m], minA) }
+		c := (0) - 1
+		while true {
+			c = c + 1
+			if !(c < 3) { break }
+			segA[s * 4 + c] = pos[i * 3 + c]
+			segB[s * 4 + c] = pos[m * 3 + c]
+		}
+		segA[s * 4 + 3] = hy_f32(wa)
+		segB[s * 4 + 3] = hy_f32(wb)
+		s = s + 1
+	}
+	out = HyDrain{N, flow, fan, prov, basin, segA, segB, ns}
+	free(hy_f32buf)
+}
+
+func hy_sample(sample, q) (r) {
+	r = 1.0
+	if len(sample) > 0 {
+		at := int(q * float(len(sample)))
+		if at > len(sample) - 1 { at = len(sample) - 1 }
+		r = sample[at]
+	}
+}
+
+func hy_chanWidth(a, minA) (r) { r = 0.00014 + 0.0013 * pow(hy_clamp(log(a / minA) / log(500.0), 0.0, 1.0), 1.35) }

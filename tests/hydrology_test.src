@@ -34,6 +34,36 @@ func hy_t_cmp(name, got, want) (line, ok) {
 	}
 }
 
+// runDrainage on the reference height and the moisture just computed (checked above)
+func hy_t_drain(dir, H, moisture, num, s) (ok) {
+	sc := hy_t_floats(dir + "/d_scalars.txt")
+	N := int(sc[0])
+	height := hy_t_floats(dir + "/d_height.txt")
+	seed := int(num["noiseSeed"]) & 2147483647
+	t0 := mono_ns()
+	d := hy_drainage(N, height, H, moisture, num, s)
+	if sc[1] != 4.0 { d = hy_drain_core(N, height, H, moisture, seed, num["hydrology.rivers.liquid"] == 0.0, sc[1]) }
+	println("  drainage " + str(N) + ": mfl " + str((mono_ns() - t0) / 1000000) + " ms, " + str(d.count) + " segments")
+	names := []string{"flow", "fan", "prov", "basin", "segA", "segB", "count"}
+	ok = true
+	f := 0
+	while f < len(names) {
+		got := []float{float(d.count)}
+		want := []float{sc[2]}
+		if f == 0 { got = d.flow }
+		if f == 1 { got = d.fan }
+		if f == 2 { got = d.prov }
+		if f == 3 { got = d.basin }
+		if f == 4 { got = d.segA }
+		if f == 5 { got = d.segB }
+		if f < 6 { want = hy_t_floats(dir + "/d_" + names[f] + ".txt") }
+		line, good := hy_t_cmp("d." + names[f], got, want)
+		println(line)
+		if !good { ok = false }
+		f = f + 1
+	}
+}
+
 func hy_t_case(dir) (ok) {
 	num := make(map[string]float)
 	s := make(map[string]string)
@@ -74,6 +104,7 @@ func hy_t_case(dir) (ok) {
 		println(line)
 		if !good { ok = false }
 	}
+	if !hy_t_drain(dir, size, o.moisture, num, s) { ok = false }
 }
 
 func main() {
