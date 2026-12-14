@@ -1,0 +1,80 @@
+// Port of Worldsmith src/core/rng.js (MIT, (c) 2026 Ovidiu Ionescu). JS 32-bit arithmetic on MFL's 64-bit ints.
+type Rng struct { seed int  a int  b int  c int  d int }
+
+func u32(x) (r) { r = x & 4294967295 }
+
+// low 32 bits of a*b (Math.imul); signed overflow wraps in MFL, so the low bits stay exact
+func imul(a, b) (r) { r = u32(a * b) }
+
+func mix32(h) (r) {
+	h = imul(h ^ (h >> 16), 0x21f0aaad)
+	h = imul(h ^ (h >> 15), 0x735a2d97)
+	r = u32(h ^ (h >> 15))
+}
+
+// ASCII strings only (all upstream type ids and fork labels are)
+func hash_string(s) (r) {
+	b := bytes(s)
+	h := 2166136261
+	i := 0
+	while i < len(s) {
+		h = imul(h ^ byte_at(b, i), 16777619)
+		i = i + 1
+	}
+	r = mix32(h)
+}
+
+func rng_new(seed) (r) {
+	s := u32(seed)
+	sm := u32(s + 0x9e3779b9)
+	a := mix32(sm)
+	sm = u32(sm + 0x9e3779b9)
+	b := mix32(sm)
+	sm = u32(sm + 0x9e3779b9)
+	c := mix32(sm)
+	sm = u32(sm + 0x9e3779b9)
+	d := mix32(sm)
+	r = Rng{s, a, b, c, d}
+	i := 0
+	while i < 12 {
+		x := 0
+		r, x = rng_u32(r)
+		i = i + 1
+	}
+}
+
+// sfc32; structs are values, so the advanced state is returned with the draw
+func rng_u32(g) (ng, t) {
+	a := g.a
+	b := g.b
+	c := g.c
+	d := g.d
+	t = u32(a + b)
+	a = b ^ (b >> 9)
+	b = u32(c + u32(c << 3))
+	c = u32(c << 21) | (c >> 11)
+	d = u32(d + 1)
+	t = u32(t + d)
+	c = u32(c + t)
+	ng = Rng{g.seed, a, b, c, d}
+}
+
+func rng_next(g) (ng, x) {
+	t := 0
+	ng, t = rng_u32(g)
+	x = float(t) / 4294967296.0
+}
+
+func rng_range(g, lo, hi) (ng, x) {
+	v := 0.0
+	ng, v = rng_next(g)
+	x = lo + (hi - lo) * v
+}
+
+func rng_int(g, lo, hi) (ng, x) {
+	v := 0.0
+	ng, v = rng_next(g)
+	x = int(floor(float(lo) + float(hi - lo + 1) * v))
+}
+
+func rng_fork(g, label) (r) { r = rng_new(mix32(u32(g.seed ^ hash_string(label)))) }

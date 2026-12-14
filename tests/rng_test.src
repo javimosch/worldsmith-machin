@@ -1,0 +1,29 @@
+func rng_line(g) (s) {
+	f := rng_fork(g, "terrain")
+	s = str(g.seed)
+	i := 0
+	t := 0
+	while i < 8 {
+		g, t = rng_u32(g)
+		s = s + " " + str(t)
+		i = i + 1
+	}
+	i = 0
+	while i < 4 {
+		f, t = rng_u32(f)
+		s = s + " " + str(t)
+		i = i + 1
+	}
+	n := 0
+	g, n = rng_int(g, 3, 900)
+	s = s + " " + str(n)
+}
+
+func main() {
+	seeds := []int{0, 1, 7, 145237, 4294967295, hash_string("terran")}
+	i := 0
+	while i < len(seeds) {
+		println(rng_line(rng_new(seeds[i])))
+		i = i + 1
+	}
+}

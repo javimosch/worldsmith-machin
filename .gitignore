@@ -3,3 +3,4 @@
 /worldsmith
 *.png
 *.o
+vendor/

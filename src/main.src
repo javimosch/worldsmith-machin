@@ -1,0 +1,301 @@
+extern "raylib" { header "raylib.h" link "raylib" link "GL" link "m" link "pthread" link "dl" link "rt" link "X11" cstruct Image {} fn SetConfigFlags(i32) fn SetTraceLogLevel(i32) fn InitWindow(i32, i32, string) fn IsWindowReady() bool fn CloseWindow() fn SetTargetFPS(i32) fn WindowShouldClose() bool fn BeginDrawing() fn EndDrawing() fn DrawFPS(i32, i32) fn GetRenderWidth() i32 fn GetRenderHeight() i32 fn GetFrameTime() f32 fn IsKeyPressed(i32) bool fn IsMouseButtonDown(i32) bool fn GetMouseX() i32 fn GetMouseY() i32 fn GetMouseWheelMove() f32 fn LoadImageFromScreen() Image fn ExportImage(Image, string) bool fn UnloadImage(Image) }
+
+extern "glx" { header "glx.h" fn gx_program(string, string) i32 fn gx_vao() i32 fn gx_fbo() i32 fn gx_cube(i32) i32 fn gx_target(i32, i32, i32, i32, i32) i32 fn gx_screen(i32, i32) fn gx_read(i32, ptr) fn gx_use(i32) fn gx_u1i(i32, string, i32) fn gx_u1f(i32, string, f64) fn gx_u3f(i32, string, f64, f64, f64) fn gx_bind_cube(i32, i32) fn gx_draw(i32) fn gx_end() fn gx_finish() fn gx_error() i32 fn gx_renderer() string }
+
+type Opts struct { kind string  seed int  shot string  width int  height int  face int  yaw float  pitch float  dist float  shaders string }
+
+type Gpu struct { bake int  planet int  vao int  fbo int  data int  normal int  face int }
+
+type World struct { seed int  noise int  freq float  warp float  mountains float  ocean float  sea float }
+
+func die(msg) {
+	println("worldsmith: " + msg)
+	exit(1)
+}
+
+// upstream-style #include "name" resolved against shaders/upstream/
+func load_glsl(dir, name) (src) {
+	body := read_file(dir + "/" + name)
+	if body == "" { die("cannot read shader " + dir + "/" + name) }
+	seen := make(map[string]int)
+	lines := split(body, "\n")
+	src = ""
+	i := 0
+	while i < len(lines) {
+		src = src + expand_line(dir, lines[i], seen)
+		i = i + 1
+	}
+}
+
+func expand_line(dir, line, seen) (out) {
+	out = line + "\n"
+	if has_prefix(line, "#include ") {
+		name := trim(replace(substr(line, 9, len(line)), "\"", ""))
+		out = ""
+		if seen[name] == 0 {
+			seen[name] = 1
+			lines := split(read_file(dir + "/upstream/" + name + ".glsl"), "\n")
+			if len(lines) < 2 { die("missing shader chunk " + name) }
+			i := 0
+			while i < len(lines) {
+				out = out + expand_line(dir, lines[i], seen)
+				i = i + 1
+			}
+		}
+	}
+}
+
+func gpu_init(o) (g) {
+	dir := o.shaders
+	vs := read_file(dir + "/fullscreen.vs")
+	head := "#version 330\n#define uZero 0\n"
+	bake := gx_program(vs, head + load_glsl(dir, "bake.fs"))
+	planet := gx_program(vs, head + load_glsl(dir, "planet.fs"))
+	if bake == 0 || planet == 0 { die("shader build failed") }
+	g = Gpu{bake, planet, gx_vao(), gx_fbo(), gx_cube(o.face), gx_cube(o.face), o.face}
+}
+
+func world_new(kind, seed) (w) {
+	r := rng_fork(rng_new(seed), kind)
+	noise := 0
+	r, noise = rng_int(r, 1, 2000000000)
+	freq := 0.0
+	r, freq = rng_range(r, 1.1, 1.9)
+	warp := 0.0
+	r, warp = rng_range(r, 0.35, 0.8)
+	mountains := 0.0
+	r, mountains = rng_range(r, 0.25, 0.5)
+	ocean := 0.0
+	r, ocean = rng_range(r, 0.58, 0.72)
+	w = World{seed, noise, freq, warp, mountains, ocean, 0.0}
+}
+
+func bake_pass(g, w, sea) {
+	gx_use(g.bake)
+	gx_u1f(g.bake, "uFaceSize", float(g.face))
+	gx_u1i(g.bake, "uSeed", w.noise)
+	gx_u1f(g.bake, "uContFreq", w.freq)
+	gx_u1f(g.bake, "uWarp", w.warp)
+	gx_u1f(g.bake, "uMountains", w.mountains)
+	gx_u1f(g.bake, "uSea", sea)
+	gx_u1f(g.bake, "uRelief", 0.09)
+}
+
+// Heights are read back to place the sea level so that the wanted fraction of the surface is ocean.
+func sea_level(g, w) (sea) {
+	bins := []int{}
+	i := 0
+	while i < 2000 {
+		bins = append(bins, 0)
+		i = i + 1
+	}
+	n := 128
+	buf := alloc(n * n * 16)
+	small := Gpu{g.bake, g.planet, g.vao, g.fbo, gx_cube(n), gx_cube(n), n}
+	bake_pass(small, w, 0.0)
+	total := 0.0
+	face := 0
+	while face < 6 {
+		if gx_target(small.fbo, small.data, small.normal, face, n) == 0 { die("float cubemap target incomplete") }
+		gx_u1i(g.bake, "uFace", face)
+		gx_draw(g.vao)
+		gx_read(n, buf)
+		y := 0
+		while y < n {
+			x := 0
+			while x < n {
+				h := float(peek_f32(buf, (y * n + x) * 16))
+				k := int((h + 1.0) * 1000.0)
+				if k < 0 { k = 0 }
+				if k > 1999 { k = 1999 }
+				// cube texels near a corner cover less of the sphere
+				u := (float(x) + 0.5) / float(n) * 2.0 - 1.0
+				v := (float(y) + 0.5) / float(n) * 2.0 - 1.0
+				weight := int(1000.0 / pow(1.0 + u * u + v * v, 1.5))
+				bins[k] = bins[k] + weight
+				total = total + float(weight)
+				x = x + 1
+			}
+			y = y + 1
+		}
+		face = face + 1
+	}
+	free(buf)
+	acc := 0.0
+	k := 0
+	while k < 1999 && acc + float(bins[k]) < w.ocean * total {
+		acc = acc + float(bins[k])
+		k = k + 1
+	}
+	sea = float(k) / 1000.0 - 1.0
+}
+
+func bake_world(g, w) (nw) {
+	start := now_ms()
+	sea := sea_level(g, w)
+	nw = World{w.seed, w.noise, w.freq, w.warp, w.mountains, w.ocean, sea}
+	bake_pass(g, nw, sea)
+	face := 0
+	while face < 6 {
+		if gx_target(g.fbo, g.data, g.normal, face, g.face) == 0 { die("float cubemap target incomplete") }
+		gx_u1i(g.bake, "uFace", face)
+		gx_draw(g.vao)
+		gx_finish()
+		face = face + 1
+	}
+	gx_end()
+	err := gx_error()
+	if err != 0 { die("GL error " + str(err) + " during bake") }
+	println("baked seed " + str(nw.seed) + " (" + str(g.face) + "px faces) in " + str(now_ms() - start) + " ms")
+}
+
+func draw_planet(g, w, yaw, pitch, dist) {
+	width := GetRenderWidth()
+	height := GetRenderHeight()
+	cx := cos(pitch) * sin(yaw)
+	cy := sin(pitch)
+	cz := cos(pitch) * cos(yaw)
+	rx := cos(yaw)
+	rz := 0.0 - sin(yaw)
+	// up = back x right
+	ux := cy * rz
+	uy := cz * rx - cx * rz
+	uz := 0.0 - cy * rx
+	gx_screen(width, height)
+	gx_use(g.planet)
+	gx_bind_cube(0, g.data)
+	gx_bind_cube(1, g.normal)
+	gx_u1i(g.planet, "uData", 0)
+	gx_u1i(g.planet, "uNormal", 1)
+	gx_u3f(g.planet, "uCamPos", cx * dist, cy * dist, cz * dist)
+	gx_u3f(g.planet, "uRight", rx, 0.0, rz)
+	gx_u3f(g.planet, "uUp", ux, uy, uz)
+	gx_u3f(g.planet, "uForward", 0.0 - cx, 0.0 - cy, 0.0 - cz)
+	// the sun is fixed in space: orbiting shows the night side
+	gx_u3f(g.planet, "uSunDir", 0.557, 0.371, 0.743)
+	gx_u1f(g.planet, "uTanHalfFov", 0.34)
+	gx_u1f(g.planet, "uAspect", float(width) / float(height))
+	gx_u1f(g.planet, "uSea", w.sea)
+	gx_u1i(g.planet, "uSeed", w.noise)
+	gx_draw(g.vao)
+	gx_end()
+}
+
+func usage() {
+	println("usage: worldsmith [--type terran] [--seed N] [--shot out.png] [--size WxH] [--face N] [--yaw R] [--pitch R] [--dist D]")
+	println("window: drag to orbit, wheel to zoom, left/right seed, R random seed, Esc quits")
+}
+
+func parse_opts() (o) {
+	a := args()
+	kind := "terran"
+	seed := 7
+	shot := ""
+	width := 1280
+	height := 800
+	face := 1024
+	yaw := 0.0
+	pitch := 0.25
+	dist := 3.4
+	i := 1
+	while i < len(a) {
+		k := a[i]
+		if k == "--help" || k == "-h" {
+			usage()
+			exit(0)
+		}
+		if i + 1 >= len(a) { die("missing value for " + k) }
+		v := a[i + 1]
+		if k == "--type" {
+			kind = v
+		} else if k == "--seed" {
+			seed = parse_int(v)
+		} else if k == "--shot" {
+			shot = v
+		} else if k == "--face" {
+			face = parse_int(v)
+		} else if k == "--yaw" {
+			yaw = parse_float(v)
+		} else if k == "--pitch" {
+			pitch = parse_float(v)
+		} else if k == "--dist" {
+			dist = parse_float(v)
+		} else if k == "--size" {
+			wh := split(v, "x")
+			if len(wh) != 2 { die("--size wants WxH") }
+			width = parse_int(wh[0])
+			height = parse_int(wh[1])
+		} else {
+			die("unknown option " + k)
+		}
+		i = i + 2
+	}
+	if kind != "terran" { die("only --type terran exists so far") }
+	if face < 64 || face > 4096 { die("--face must be 64..4096") }
+	shaders := env("WORLDSMITH_SHADERS")
+	if shaders == "" { shaders = "src/shaders" }
+	o = Opts{kind, seed, shot, width, height, face, yaw, pitch, dist, shaders}
+}
+
+func main() {
+	o := parse_opts()
+	SetTraceLogLevel(4)
+	// 4 = resizable, 128 = hidden
+	flags := 4
+	if o.shot != "" { flags = 128 }
+	SetConfigFlags(flags)
+	InitWindow(o.width, o.height, "worldsmith-machin")
+	if !IsWindowReady() { die("no window (is DISPLAY set?)") }
+	println("GPU: " + gx_renderer())
+	g := gpu_init(o)
+	w := bake_world(g, world_new(o.kind, o.seed))
+	if o.shot != "" {
+		BeginDrawing()
+		draw_planet(g, w, o.yaw, o.pitch, o.dist)
+		img := LoadImageFromScreen()
+		ok := ExportImage(img, o.shot)
+		UnloadImage(img)
+		EndDrawing()
+		CloseWindow()
+		if !ok { die("could not write " + o.shot) }
+		println("wrote " + o.shot)
+		return
+	}
+	SetTargetFPS(60)
+	yaw := o.yaw
+	pitch := o.pitch
+	dist := o.dist
+	seed := o.seed
+	mx := GetMouseX()
+	my := GetMouseY()
+	while !WindowShouldClose() {
+		nx := GetMouseX()
+		ny := GetMouseY()
+		if IsMouseButtonDown(0) {
+			yaw = yaw - float(nx - mx) * 0.006
+			pitch = pitch + float(ny - my) * 0.006
+			if pitch > 1.5 { pitch = 1.5 }
+			if pitch < -1.5 { pitch = -1.5 }
+		} else {
+			yaw = yaw + float(GetFrameTime()) * 0.05
+		}
+		mx = nx
+		my = ny
+		dist = dist * pow(0.92, float(GetMouseWheelMove()))
+		if dist < 1.3 { dist = 1.3 }
+		if dist > 8.0 { dist = 8.0 }
+		next := seed
+		if IsKeyPressed(262) { next = seed + 1 }
+		if IsKeyPressed(263) && seed > 0 { next = seed - 1 }
+		if IsKeyPressed(82) { next = now_ms() % 1000000 }
+		if next != seed {
+			seed = next
+			w = bake_world(g, world_new(o.kind, seed))
+		}
+		BeginDrawing()
+		draw_planet(g, w, yaw, pitch, dist)
+		DrawFPS(10, 10)
+		EndDrawing()
+	}
+	CloseWindow()
+}

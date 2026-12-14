@@ -14,6 +14,6 @@
 Pixel-exact parity with upstream is not a goal: drivers and GL dialects differ.
 
 ## Open risks
-- Can machin's FFI drive the OpenGL calls raylib does not cover? Unproven.
-- JS numbers (doubles, `Math.imul`, `>>>`) reproduced with MFL integers. Unproven.
+- ~~Can machin's FFI drive the OpenGL calls raylib does not cover?~~ Yes, through a thin C header (`src/glx.h`).
+- ~~JS integer arithmetic in MFL~~ Matches for the RNG (`./test.sh`). Float-heavy generation code is still unproven.
 - Terrain bake shaders are large; compile time on desktop drivers is unknown.
