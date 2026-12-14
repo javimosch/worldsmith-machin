@@ -39,6 +39,15 @@ static inline int gx_cube(int size) {
     glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
     return (int)t;
 }
+static inline int gx_cube_r(int size) {
+    int t = gx_cube(size);   // sets filtering and wrapping
+    for (int i = 0; i < 6; i++) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_R32F, size, size, 0, GL_RED, GL_FLOAT, NULL);
+    return t;
+}
+static inline void gx_upload_r(int tex, int face, int size, const void* data) {
+    glBindTexture(GL_TEXTURE_CUBE_MAP, tex);
+    glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, size, size, GL_RED, GL_FLOAT, data);
+}
 // bind one face of two cubemaps as the two colour targets; returns 1 when complete
 static inline int gx_target(int fbo, int t0, int t1, int face, int size) {
     static const GLenum bufs[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };

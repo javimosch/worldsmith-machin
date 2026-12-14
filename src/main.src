@@ -1,10 +1,13 @@
 extern "raylib" { header "raylib.h" link "raylib" link "GL" link "m" link "pthread" link "dl" link "rt" link "X11" cstruct Image {} fn SetConfigFlags(i32) fn SetTraceLogLevel(i32) fn InitWindow(i32, i32, string) fn IsWindowReady() bool fn CloseWindow() fn SetTargetFPS(i32) fn WindowShouldClose() bool fn BeginDrawing() fn EndDrawing() fn DrawFPS(i32, i32) fn GetRenderWidth() i32 fn GetRenderHeight() i32 fn GetFrameTime() f32 fn IsKeyPressed(i32) bool fn IsMouseButtonDown(i32) bool fn GetMouseX() i32 fn GetMouseY() i32 fn GetMouseWheelMove() f32 fn LoadImageFromScreen() Image fn ExportImage(Image, string) bool fn UnloadImage(Image) }
 
-extern "glx" { header "glx.h" fn gx_program(string, string) i32 fn gx_vao() i32 fn gx_fbo() i32 fn gx_cube(i32) i32 fn gx_target(i32, i32, i32, i32, i32) i32 fn gx_screen(i32, i32) fn gx_read(i32, ptr) fn gx_use(i32) fn gx_u1i(i32, string, i32) fn gx_u1f(i32, string, f64) fn gx_u3f(i32, string, f64, f64, f64) fn gx_bind_cube(i32, i32) fn gx_draw(i32) fn gx_end() fn gx_finish() fn gx_error() i32 fn gx_renderer() string }
+extern "glx" { header "glx.h" fn gx_program(string, string) i32 fn gx_vao() i32 fn gx_fbo() i32 fn gx_cube(i32) i32 fn gx_target(i32, i32, i32, i32, i32) i32 fn gx_cube_r(i32) i32 fn gx_upload_r(i32, i32, i32, ptr) fn gx_screen(i32, i32) fn gx_read(i32, ptr) fn gx_use(i32) fn gx_u1i(i32, string, i32) fn gx_u1f(i32, string, f64) fn gx_u3f(i32, string, f64, f64, f64) fn gx_bind_cube(i32, i32) fn gx_draw(i32) fn gx_end() fn gx_finish() fn gx_error() i32 fn gx_renderer() string }
+
+// face size of the coarse grid used for sea level and drainage
+var HYDRO = 256
 
 type Opts struct { kind string  seed int  shot string  width int  height int  face int  yaw float  pitch float  dist float  shaders string }
 
-type Gpu struct { bake int  planet int  vao int  fbo int  data int  normal int  face int }
+type Gpu struct { bake int  planet int  clouds int  vao int  fbo int  data int  normal int  cloud int  spare int  river int  hdata int  hnormal int  face int }
 
 type World struct { seed int  noise int  freq float  warp float  mountains float  ocean float  sea float }
 
@@ -51,8 +54,9 @@ func gpu_init(o) (g) {
 	head := "#version 330\n#define uZero 0\n"
 	bake := gx_program(vs, head + load_glsl(dir, "bake.fs"))
 	planet := gx_program(vs, head + load_glsl(dir, "planet.fs"))
-	if bake == 0 || planet == 0 { die("shader build failed") }
-	g = Gpu{bake, planet, gx_vao(), gx_fbo(), gx_cube(o.face), gx_cube(o.face), o.face}
+	clouds := gx_program(vs, head + load_glsl(dir, "clouds.fs"))
+	if bake == 0 || planet == 0 || clouds == 0 { die("shader build failed") }
+	g = Gpu{bake, planet, clouds, gx_vao(), gx_fbo(), gx_cube(o.face), gx_cube(o.face), gx_cube(o.face), gx_cube(o.face), gx_cube_r(o.face), gx_cube(HYDRO), gx_cube(HYDRO), o.face}
 }
 
 func world_new(kind, seed) (w) {
@@ -70,9 +74,9 @@ func world_new(kind, seed) (w) {
 	w = World{seed, noise, freq, warp, mountains, ocean, 0.0}
 }
 
-func bake_pass(g, w, sea) {
+func bake_pass(g, w, sea, size) {
 	gx_use(g.bake)
-	gx_u1f(g.bake, "uFaceSize", float(g.face))
+	gx_u1f(g.bake, "uFaceSize", float(size))
 	gx_u1i(g.bake, "uSeed", w.noise)
 	gx_u1f(g.bake, "uContFreq", w.freq)
 	gx_u1f(g.bake, "uWarp", w.warp)
@@ -81,60 +85,91 @@ func bake_pass(g, w, sea) {
 	gx_u1f(g.bake, "uRelief", 0.09)
 }
 
-// Heights are read back to place the sea level so that the wanted fraction of the surface is ocean.
-func sea_level(g, w) (sea) {
-	bins := []int{}
-	i := 0
-	while i < 2000 {
-		bins = append(bins, 0)
-		i = i + 1
-	}
-	n := 128
+// Bake coarse heights and moisture at HYDRO and read them back for the sea level and the drainage.
+func coarse_bake(g, w) (heights, moist) {
+	n := HYDRO
+	heights = []float{}
+	moist = []float{}
 	buf := alloc(n * n * 16)
-	small := Gpu{g.bake, g.planet, g.vao, g.fbo, gx_cube(n), gx_cube(n), n}
-	bake_pass(small, w, 0.0)
-	total := 0.0
+	bake_pass(g, w, 0.0, n)
 	face := 0
 	while face < 6 {
-		if gx_target(small.fbo, small.data, small.normal, face, n) == 0 { die("float cubemap target incomplete") }
+		if gx_target(g.fbo, g.hdata, g.hnormal, face, n) == 0 { die("float cubemap target incomplete") }
 		gx_u1i(g.bake, "uFace", face)
 		gx_draw(g.vao)
 		gx_read(n, buf)
-		y := 0
-		while y < n {
-			x := 0
-			while x < n {
-				h := float(peek_f32(buf, (y * n + x) * 16))
-				k := int((h + 1.0) * 1000.0)
-				if k < 0 { k = 0 }
-				if k > 1999 { k = 1999 }
-				// cube texels near a corner cover less of the sphere
-				u := (float(x) + 0.5) / float(n) * 2.0 - 1.0
-				v := (float(y) + 0.5) / float(n) * 2.0 - 1.0
-				weight := int(1000.0 / pow(1.0 + u * u + v * v, 1.5))
-				bins[k] = bins[k] + weight
-				total = total + float(weight)
-				x = x + 1
-			}
-			y = y + 1
+		i := 0
+		while i < n * n {
+			heights = append(heights, float(peek_f32(buf, i * 16)))
+			moist = append(moist, float(peek_f32(buf, i * 16 + 4)))
+			i = i + 1
 		}
 		face = face + 1
 	}
 	free(buf)
+}
+
+// the height below which the wanted fraction of the sphere lies
+func sea_level(heights, ocean) (sea) {
+	n := HYDRO
+	bins := []float{}
+	i := 0
+	while i < 2000 {
+		bins = append(bins, 0.0)
+		i = i + 1
+	}
+	total := 0.0
+	i = 0
+	while i < len(heights) {
+		k := clampi(int((heights[i] + 1.0) * 1000.0), 0, 1999)
+		// cube texels near a corner cover less of the sphere
+		u := (float(i % n) + 0.5) / float(n) * 2.0 - 1.0
+		v := (float((i / n) % n) + 0.5) / float(n) * 2.0 - 1.0
+		weight := 1.0 / pow(1.0 + u * u + v * v, 1.5)
+		bins[k] = bins[k] + weight
+		total = total + weight
+		i = i + 1
+	}
 	acc := 0.0
 	k := 0
-	while k < 1999 && acc + float(bins[k]) < w.ocean * total {
-		acc = acc + float(bins[k])
+	while k < 1999 && acc + bins[k] < ocean * total {
+		acc = acc + bins[k]
 		k = k + 1
 	}
 	sea = float(k) / 1000.0 - 1.0
 }
 
+func bake_rivers(g, heights, moist, sea) (segments) {
+	recv, order := drain(heights, HYDRO, sea)
+	rain := []float{}
+	i := 0
+	while i < len(moist) {
+		rain = append(rain, moist[i] * moist[i] * 2.0)
+		i = i + 1
+	}
+	flow := accumulate(recv, order, rain)
+	bufs := []int{}
+	face := 0
+	while face < 6 {
+		bufs = append(bufs, alloc(g.face * g.face * 4))
+		face = face + 1
+	}
+	segments = paint_rivers(recv, flow, HYDRO, bufs, g.face, 45.0)
+	face = 0
+	while face < 6 {
+		gx_upload_r(g.river, face, g.face, bufs[face])
+		free(bufs[face])
+		face = face + 1
+	}
+}
+
 func bake_world(g, w) (nw) {
 	start := now_ms()
-	sea := sea_level(g, w)
+	heights, moist := coarse_bake(g, w)
+	sea := sea_level(heights, w.ocean)
 	nw = World{w.seed, w.noise, w.freq, w.warp, w.mountains, w.ocean, sea}
-	bake_pass(g, nw, sea)
+	segments := bake_rivers(g, heights, moist, sea)
+	bake_pass(g, nw, sea, g.face)
 	face := 0
 	while face < 6 {
 		if gx_target(g.fbo, g.data, g.normal, face, g.face) == 0 { die("float cubemap target incomplete") }
@@ -143,13 +178,25 @@ func bake_world(g, w) (nw) {
 		gx_finish()
 		face = face + 1
 	}
+	gx_use(g.clouds)
+	gx_u1i(g.clouds, "uSeed", nw.noise)
+	gx_u1f(g.clouds, "uFaceSize", float(g.face))
+	gx_u1f(g.clouds, "uCover", 0.38)
+	face = 0
+	while face < 6 {
+		if gx_target(g.fbo, g.cloud, g.spare, face, g.face) == 0 { die("cloud target incomplete") }
+		gx_u1i(g.clouds, "uFace", face)
+		gx_draw(g.vao)
+		gx_finish()
+		face = face + 1
+	}
 	gx_end()
 	err := gx_error()
 	if err != 0 { die("GL error " + str(err) + " during bake") }
-	println("baked seed " + str(nw.seed) + " (" + str(g.face) + "px faces) in " + str(now_ms() - start) + " ms")
+	println("baked seed " + str(nw.seed) + " (" + str(g.face) + "px faces, " + str(segments) + " river segments) in " + str(now_ms() - start) + " ms")
 }
 
-func draw_planet(g, w, yaw, pitch, dist) {
+func draw_planet(g, w, yaw, pitch, dist, spin) {
 	width := GetRenderWidth()
 	height := GetRenderHeight()
 	cx := cos(pitch) * sin(yaw)
@@ -167,6 +214,11 @@ func draw_planet(g, w, yaw, pitch, dist) {
 	gx_bind_cube(1, g.normal)
 	gx_u1i(g.planet, "uData", 0)
 	gx_u1i(g.planet, "uNormal", 1)
+	gx_bind_cube(2, g.river)
+	gx_bind_cube(3, g.cloud)
+	gx_u1i(g.planet, "uRiver", 2)
+	gx_u1i(g.planet, "uCloud", 3)
+	gx_u1f(g.planet, "uSpin", spin)
 	gx_u3f(g.planet, "uCamPos", cx * dist, cy * dist, cz * dist)
 	gx_u3f(g.planet, "uRight", rx, 0.0, rz)
 	gx_u3f(g.planet, "uUp", ux, uy, uz)
@@ -251,7 +303,7 @@ func main() {
 	w := bake_world(g, world_new(o.kind, o.seed))
 	if o.shot != "" {
 		BeginDrawing()
-		draw_planet(g, w, o.yaw, o.pitch, o.dist)
+		draw_planet(g, w, o.yaw, o.pitch, o.dist, 0.0)
 		img := LoadImageFromScreen()
 		ok := ExportImage(img, o.shot)
 		UnloadImage(img)
@@ -262,6 +314,7 @@ func main() {
 		return
 	}
 	SetTargetFPS(60)
+	spin := 0.0
 	yaw := o.yaw
 	pitch := o.pitch
 	dist := o.dist
@@ -293,7 +346,8 @@ func main() {
 			w = bake_world(g, world_new(o.kind, seed))
 		}
 		BeginDrawing()
-		draw_planet(g, w, yaw, pitch, dist)
+		spin = spin + float(GetFrameTime()) * 0.006
+		draw_planet(g, w, yaw, pitch, dist, spin)
 		DrawFPS(10, 10)
 		EndDrawing()
 	}

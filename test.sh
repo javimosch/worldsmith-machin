@@ -6,3 +6,5 @@ mkdir -p build
 machin encode src/rng.src tests/rng_test.src > build/rng_test.mfl
 timeout 30 machin run build/rng_test.mfl | diff tests/rng.expected -
 echo "rng parity: ok"
+machin encode src/hydro.src tests/hydro_test.src > build/hydro_test.mfl
+timeout 30 machin run build/hydro_test.mfl

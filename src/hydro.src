@@ -1,0 +1,241 @@
+// Drainage on the cube-sphere: priority flood from the sea, flow accumulation, river raster.
+// Cell index = face * n * n + y * n + x, same layout as the GL cubemap faces.
+type V3 struct { x float  y float  z float }
+
+func v3norm(x, y, z) (v) {
+	l := sqrt(x * x + y * y + z * z)
+	v = V3{x / l, y / l, z / l}
+}
+
+// matches cubeDir() in shaders/upstream/cube.glsl; u, v in [-1,1]
+func cube_dir(face, u, v) (d) {
+	if face == 0 {
+		d = v3norm(1.0, 0.0 - v, 0.0 - u)
+	} else if face == 1 {
+		d = v3norm(0.0 - 1.0, 0.0 - v, u)
+	} else if face == 2 {
+		d = v3norm(u, 1.0, v)
+	} else if face == 3 {
+		d = v3norm(u, 0.0 - 1.0, 0.0 - v)
+	} else if face == 4 {
+		d = v3norm(u, 0.0 - v, 1.0)
+	} else {
+		d = v3norm(0.0 - u, 0.0 - v, 0.0 - 1.0)
+	}
+}
+
+func clampi(x, lo, hi) (r) {
+	r = x
+	if r < lo { r = lo }
+	if r > hi { r = hi }
+}
+
+// inverse of cube_dir
+func dir_cell(d, n) (i) {
+	ax := abs(d.x)
+	ay := abs(d.y)
+	az := abs(d.z)
+	face := 0
+	u := 0.0
+	v := 0.0
+	if ax >= ay && ax >= az {
+		v = (0.0 - d.y) / ax
+		if d.x > 0.0 {
+			face = 0
+			u = (0.0 - d.z) / ax
+		} else {
+			face = 1
+			u = d.z / ax
+		}
+	} else if ay >= az {
+		u = d.x / ay
+		if d.y > 0.0 {
+			face = 2
+			v = d.z / ay
+		} else {
+			face = 3
+			v = (0.0 - d.z) / ay
+		}
+	} else {
+		v = (0.0 - d.y) / az
+		if d.z > 0.0 {
+			face = 4
+			u = d.x / az
+		} else {
+			face = 5
+			u = (0.0 - d.x) / az
+		}
+	}
+	x := clampi(int((u + 1.0) * 0.5 * float(n)), 0, n - 1)
+	y := clampi(int((v + 1.0) * 0.5 * float(n)), 0, n - 1)
+	i = face * n * n + y * n + x
+}
+
+func cell_dir(i, n) (d) {
+	face := i / (n * n)
+	rest := i % (n * n)
+	d = cube_dir(face, (float(rest % n) + 0.5) / float(n) * 2.0 - 1.0, (float(rest / n) + 0.5) / float(n) * 2.0 - 1.0)
+}
+
+// neighbour (dx, dy in -1..1), across face edges too
+func neighbour(i, dx, dy, n) (j) {
+	face := i / (n * n)
+	rest := i % (n * n)
+	x := rest % n + dx
+	y := rest / n + dy
+	if x >= 0 && x < n && y >= 0 && y < n {
+		j = face * n * n + y * n + x
+		return
+	}
+	j = dir_cell(cube_dir(face, (float(x) + 0.5) / float(n) * 2.0 - 1.0, (float(y) + 0.5) / float(n) * 2.0 - 1.0), n)
+}
+
+// binary min-heap over (keys, ids) in preallocated slices; returns the new count
+func heap_push(keys, ids, count, key, id) (c) {
+	i := count
+	while i > 0 {
+		p := (i - 1) / 2
+		if keys[p] <= key { break }
+		keys[i] = keys[p]
+		ids[i] = ids[p]
+		i = p
+	}
+	keys[i] = key
+	ids[i] = id
+	c = count + 1
+}
+
+func heap_pop(keys, ids, count) (c, key, id) {
+	key = keys[0]
+	id = ids[0]
+	c = count - 1
+	k := keys[c]
+	v := ids[c]
+	i := 0
+	while i * 2 + 1 < c {
+		m := i * 2 + 1
+		if m + 1 < c && keys[m + 1] < keys[m] { m = m + 1 }
+		if keys[m] >= k { break }
+		keys[i] = keys[m]
+		ids[i] = ids[m]
+		i = m
+	}
+	keys[i] = k
+	ids[i] = v
+}
+
+// Priority flood: grows inland from every sea cell, lowest first, so each land cell drains to the cell that
+// reached it. Returns the receiver of every cell (-1 for sea) and the visit order.
+func drain(h, n, sea) (recv, order) {
+	total := 6 * n * n
+	recv = []int{}
+	order = []int{}
+	keys := []float{}
+	ids := []int{}
+	seen := []int{}
+	i := 0
+	while i < total {
+		recv = append(recv, 0 - 1)
+		keys = append(keys, 0.0)
+		ids = append(ids, 0)
+		seen = append(seen, 0)
+		i = i + 1
+	}
+	count := 0
+	i = 0
+	while i < total {
+		if h[i] <= sea {
+			seen[i] = 1
+			count = heap_push(keys, ids, count, h[i], i)
+		}
+		i = i + 1
+	}
+	while count > 0 {
+		key := 0.0
+		c := 0
+		count, key, c = heap_pop(keys, ids, count)
+		order = append(order, c)
+		dy := 0 - 1
+		while dy <= 1 {
+			dx := 0 - 1
+			while dx <= 1 {
+				j := neighbour(c, dx, dy, n)
+				if seen[j] == 0 {
+					seen[j] = 1
+					recv[j] = c
+					level := h[j]
+					if level < key { level = key }
+					count = heap_push(keys, ids, count, level, j)
+				}
+				dx = dx + 1
+			}
+			dy = dy + 1
+		}
+	}
+}
+
+// upstream cells are visited after their receivers, so walking the order backwards accumulates the flow
+func accumulate(recv, order, rain) (flow) {
+	flow = []float{}
+	i := 0
+	while i < len(recv) {
+		flow = append(flow, rain[i])
+		i = i + 1
+	}
+	i = len(order) - 1
+	while i >= 0 {
+		c := order[i]
+		if recv[c] >= 0 { flow[recv[c]] = flow[recv[c]] + flow[c] }
+		i = i - 1
+	}
+}
+
+// cell centre pushed off the grid by a fixed hash of the cell, so rivers meander instead of following axes
+func node_dir(i, n) (d) {
+	c := cell_dir(i, n)
+	k := 1.3 / float(n)
+	a := float((i * 7919 + 104729) % 1000) / 1000.0 - 0.5
+	b := float((i * 6151 + 15485) % 997) / 997.0 - 0.5
+	e := float((i * 3571 + 32452) % 991) / 991.0 - 0.5
+	d = v3norm(c.x + a * k, c.y + b * k, c.z + e * k)
+}
+
+// Stamp every river segment into six size*size f32 buffers (bufs[face] = pointer). Returns the segment count.
+func paint_rivers(recv, flow, n, bufs, size, threshold) (segments) {
+	segments = 0
+	texel := 2.0 / float(size)
+	i := 0
+	while i < len(recv) {
+		r := recv[i]
+		if r >= 0 && flow[i] > threshold {
+			segments = segments + 1
+			a := node_dir(i, n)
+			b := node_dir(r, n)
+			strength := log(flow[i] / threshold) / 4.0
+			if strength > 1.0 { strength = 1.0 }
+			value := 0.45 + 0.55 * strength
+			width := texel * (0.35 + 0.9 * strength)
+			steps := int(hypot(hypot(b.x - a.x, b.y - a.y), b.z - a.z) / (texel * 0.5)) + 1
+			s := 0
+			while s <= steps {
+				t := float(s) / float(steps)
+				p := v3norm(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+				stamp(bufs, size, p, width, value)
+				s = s + 1
+			}
+		}
+		i = i + 1
+	}
+}
+
+func stamp(bufs, size, p, width, value) {
+	k := 0
+	while k < 27 {
+		q := v3norm(p.x + float(k % 3 - 1) * width, p.y + float((k / 3) % 3 - 1) * width, p.z + float(k / 9 - 1) * width)
+		c := dir_cell(q, size)
+		buf := bufs[c / (size * size)]
+		at := (c % (size * size)) * 4
+		if float(peek_f32(buf, at)) < value { poke_f32(buf, at, value) }
+		k = k + 1
+	}
+}

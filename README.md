@@ -3,8 +3,10 @@
 A native port of [Worldsmith](https://github.com/ovidiuvio/worldsmith), Ovidiu Ionescu's procedural
 planet generator (MIT), written in [machin](https://github.com/javimosch/machin) (MFL).
 
-**Status: M0 and M1.** One bare `terran` planet: baked on the GPU, lit by one sun, orbit camera.
-The terrain shader is a simplified stand-in, so a seed does **not** yet give the same planet as upstream.
+**Status: M2.** One `terran` planet with biomes, rivers, clouds and an atmosphere, baked on the GPU.
+These are our own simpler versions of upstream's systems, so a seed does **not** give the same planet as upstream.
+
+![upstream and this port, seed 7](docs/compare-seed7.jpg)
 
 ## Run
 Linux x86-64, `machin`, a C compiler, OpenGL 3.3 and X11 headers.
@@ -13,7 +15,7 @@ Linux x86-64, `machin`, a C compiler, OpenGL 3.3 and X11 headers.
 ./build.sh                                   # fetches raylib 5.0 into vendor/ on first run
 ./worldsmith --seed 7                        # drag to orbit, wheel zoom, left/right seed, R random
 ./worldsmith --seed 7 --shot planet.png      # render one image and exit
-./test.sh                                    # RNG parity with upstream
+./test.sh                                    # RNG parity with upstream, drainage checks
 ```
 Run from the repo root, or set `WORLDSMITH_SHADERS` to the `src/shaders` folder.
 

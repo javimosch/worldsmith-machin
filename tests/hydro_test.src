@@ -1,0 +1,43 @@
+func check(ok, what) {
+	if !ok {
+		println("FAIL " + what)
+		exit(1)
+	}
+}
+
+func main() {
+	n := 32
+	total := 6 * n * n
+	// cell <-> direction round trip, and neighbours stay in range across face edges
+	i := 0
+	while i < total {
+		check(dir_cell(cell_dir(i, n), n) == i, "round trip " + str(i))
+		j := neighbour(i, 1, 1, n)
+		check(j >= 0 && j < total && j != i, "neighbour " + str(i))
+		i = i + 1
+	}
+	// a world that rises away from +z: everything above the sea must drain to it, and no water is lost
+	h := []float{}
+	rain := []float{}
+	i = 0
+	while i < total {
+		h = append(h, 0.0 - cell_dir(i, n).z)
+		rain = append(rain, 1.0)
+		i = i + 1
+	}
+	recv, order := drain(h, n, 0.0 - 0.5)
+	check(len(order) == total, "every cell visited")
+	flow := accumulate(recv, order, rain)
+	out := 0.0
+	i = 0
+	while i < total {
+		if recv[i] < 0 {
+			out = out + flow[i]
+		} else {
+			check(flow[recv[i]] > flow[i], "flow grows downstream")
+		}
+		i = i + 1
+	}
+	check(out == float(total), "water conserved")
+	println("hydrology: ok")
+}

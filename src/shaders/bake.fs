@@ -21,6 +21,9 @@ vec3 terrain(vec3 p) {
   float h = cont + mount * uMountains * ridged(p * 7.0 + off, 8, 0.55, s + 41u);
   h += 0.09 * fbmEroded(p * 9.0 + off, 9, 0.52, 0.6, s + 53u);
   float moist = 0.5 + 0.9 * fbm(p * 2.8 + off.zxy + uWarp * fbmVec(p * 3.0, 3, s + 61u), 5, 0.55, s + 67u);
+  // wet equator, dry subtropics, wet mid-latitudes
+  float lat = abs(p.y);
+  moist += 0.2 * exp(-lat * lat / 0.02) - 0.22 * exp(-pow(lat - 0.4, 2.0) / 0.014) + 0.1 * exp(-pow(lat - 0.72, 2.0) / 0.03);
   return vec3(h, clamp(moist, 0.0, 1.0), mount);
 }
 

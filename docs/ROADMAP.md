@@ -11,12 +11,16 @@
 - [x] Elevation bake on the GPU for `terran` (a simplified stand-in, not upstream's shader)
 - [x] Sphere rendering, orbit camera, one sun
 
-## M2: a terran world
-- [ ] Spec and preset for `terran`
-- [ ] Upstream elevation: plate tectonics, features, the real shader
-- [ ] Surface and biome bake, hydrology
-- [ ] Atmosphere, clouds, tone mapping
-- [ ] Side-by-side comparison with upstream
+## M2: a terran world, looks first (done)
+- [x] Biomes, rivers (priority-flood drainage), baked clouds, atmosphere, ACES tone mapping
+- [x] Side-by-side comparison with upstream ([seed 7](compare-seed7.jpg))
+
+These are our own simpler versions, not upstream's code.
+
+## M2.5: upstream parity (not started)
+- [ ] Spec and preset for `terran` (including the default "Woven" look)
+- [ ] Plate tectonics layout and upstream's elevation shader
+- [ ] Upstream hydrology, surface, clouds and atmosphere
 
 ## M3: breadth
 - [ ] More solid world types
