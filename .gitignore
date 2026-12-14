@@ -1,0 +1,5 @@
+*.mfl
+/build/
+/worldsmith
+*.png
+*.o
