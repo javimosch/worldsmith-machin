@@ -1,7 +1,9 @@
 # worldsmith-machin
 
-A native port of [Worldsmith](https://github.com/ovidiuvio/worldsmith), Ovidiu Ionescu's procedural
-planet generator (MIT), written in [machin](https://github.com/javimosch/machin) (MFL).
+**Inspired by and ported from [Worldsmith](https://github.com/ovidiuvio/worldsmith) by Ovidiu Ionescu**
+([try the original in your browser](https://ovidiuvio.github.io/worldsmith/)). This is an independent,
+unofficial port to [machin](https://github.com/javimosch/machin) (MFL) as a native binary. The idea, the
+design and the parts of the code taken from upstream are theirs, under the MIT licence.
 
 **Status: M2.** One `terran` planet with biomes, rivers, clouds and an atmosphere, baked on the GPU.
 These are our own simpler versions of upstream's systems, so a seed does **not** give the same planet as upstream.
