@@ -1,0 +1,83 @@
+// ly_build against upstream. usage: <bin> <dir> where dir holds spec.tsv (node tools/ref-spec.js <seed>) and the
+// output of tools/ref-layout.js. Prints the max absolute error per output; exits 1 above 1e-4 or on any count mismatch.
+func ly_t_tsv(path) (num, sv) {
+	num = make(map[string]float)
+	sv = make(map[string]string)
+	lines := split(read_file(path), "\n")
+	for _, line := range lines {
+		kv := split(line, "\t")
+		if len(kv) == 2 {
+			sv[kv[0]] = kv[1]
+			b := bytes(kv[1])
+			if len(kv[1]) > 0 {
+				ch := byte_at(b, 0)
+				if ch == 45 || (ch >= 48 && ch <= 57) { num[kv[0]] = parse_float(kv[1]) }
+			}
+		}
+	}
+}
+
+// max |ours - ref| over one RGBA channel (chan < 0: all floats)
+func ly_t_err(p, path, floats, ch) (e) {
+	e = 0.0
+	q, size := mmap_file(path)
+	if size != floats * 4 {
+		println("size mismatch " + path + ": ref " + str(size / 4) + " ours " + str(floats))
+		e = 1000000.0
+		return
+	}
+	i := 0
+	while i < floats {
+		if ch < 0 || i % 4 == ch {
+			d := abs(float(peek_f32(p, i * 4)) - float(peek_f32(q, i * 4)))
+			// NaN must not pass
+			if !(d <= e) { e = d }
+		}
+		i = i + 1
+	}
+}
+
+func main() {
+	a := args()
+	dir := a[1]
+	num, sv := ly_t_tsv(dir + "/spec.tsv")
+	t0 := now_ms()
+	l := ly_build(num, sv)
+	println("ly_build ms " + str(now_ms() - t0))
+	meta, ms := ly_t_tsv(dir + "/meta.txt")
+	bad := 0
+	ours := make(map[string]int)
+	ours["size"] = l.size
+	ours["listWidth"] = l.list_width
+	ours["listHeight"] = l.list_height
+	ours["plates"] = l.plates
+	for _, k := range keys(l.starts) {
+		ours["starts." + k] = l.starts[k]
+		ours["counts." + k] = l.counts[k]
+	}
+	for _, k := range keys(ours) {
+		if !has(meta, k) || int(meta[k]) != ours[k] {
+			println("MISMATCH " + k + " ours " + str(ours[k]) + " ref " + str(meta[k]))
+			bad = 1
+		}
+	}
+	println("counts volcano " + str(l.counts["volcano"]) + " atoll " + str(l.counts["atoll"]))
+	names := []string{"sd", "convD", "side", "convRate", "divD", "divRate", "transD", "collision", "orogen", "plateHash", "divNorm", "zero"}
+	n := 0
+	while n < 12 {
+		worst := 0.0
+		f := 0
+		while f < 6 {
+			e := ly_t_err(l.faces[(n / 4) * 6 + f], dir + "/faces_" + str(n / 4) + "_" + str(f) + ".f32", l.size * l.size * 4, n % 4)
+			if e > worst { worst = e }
+			f = f + 1
+		}
+		println("faces[" + str(n / 4) + "]." + str(n % 4) + " " + names[n] + " max err " + str(worst))
+		if worst > 0.0001 { bad = 1 }
+		n = n + 1
+	}
+	le := ly_t_err(l.list_data, dir + "/list.f32", l.list_width * l.list_height * 4, 0 - 1)
+	println("listData max err " + str(le))
+	if le > 0.0001 { bad = 1 }
+	if bad == 1 { exit(1) }
+}

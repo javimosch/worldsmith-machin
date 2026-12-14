@@ -1,0 +1,26 @@
+// Colour tables as "key=#rrggbb" lists (upstream terrain/defaults.js, variants/water.js, real-data.js).
+
+func sp_palette_defaults() (r) {
+	r = "soil=#665341 soilDark=#473a2d laterite=#7f4f34 mud=#55493c clay=#a8977c dust=#a4896a sand=#b99c74 sandRed=#a46f4a sandPale=#c6b28f gravel=#887661 rock=#776c61 rockDark=#4c4640 rockLight=#9b9283 rockRed=#885942 limestone=#aca28c basalt=#3c3a37 scree=#837a70 strata1=#7d4a34 strata2=#b0714a strata3=#8e5f45 strata4=#c8aa84 rainforest=#1f301a forestTropical=#2b3d1f forest=#2e3d24 forestDry=#4a4a2c boreal=#263122 grass=#55633a grassDry=#8a7a4e savanna=#77683c shrub=#6b6243 steppe=#8c7e5e tundra=#675d47 moss=#495030 wetland=#323f28 crop=#546932 stubble=#998862 beach=#c3b08f seabedShallow=#b4a687 seabedDeep=#24261e reef=#8c7c52 carbonate=#cdc5ad sediment=#7c6744 lakeBed=#2b2820 riverBed=#4f4a39 riverDry=#b09874 snow=#eef1f4 snowDirty=#c3beb2 ice=#c6dbe3 glacierIce=#a7c4cf seaIce=#dde6e9 iceBlue=#86b0c2 salt=#e3dfd5 saltDirty=#b6ad9b volcanicRock=#2a2725 ash=#6b6662 sulfur=#c7b04a lavaCrust=#1d1a18 regolith=#76706a highland=#8a847d mare=#46423e ejecta=#bdb8af iceShell=#d6d2c9 lineae=#8a624c chaos=#9e8570 n2Ice=#e1d7c7 tholin=#5c3d2c hydrocarbon=#47311e urban=#85807a lightWarm=#ffa845 lightWhite=#ffe2bd lightCool=#c3dcff"
+}
+
+func sp_variant_names() (r) { r = []string{"classic", "granite craton", "alluvial delta", "basaltic provinces", "loess belts"} }
+
+func sp_variant_palette(i) (r) {
+	r = ""
+	if i == 1 {
+		r = "soil=#6a5a44 soilDark=#453a2c sand=#c2ae8a sandPale=#dcd0b0 beach=#d8cbaa grass=#5c7a3e forest=#2f5a30 forestTropical=#316038 forestDry=#6a6e42 boreal=#26462e savanna=#8d8a4e rock=#757065 rockDark=#4c4842 rockLight=#a29b8d seabedShallow=#7aa8a2 seabedDeep=#1b3450 reef=#6c9a90 sediment=#8a7c5e snow=#eef2f4 seaIce=#dce6ea ice=#c6dce4"
+	} else if i == 2 {
+		r = "soil=#5b4a34 soilDark=#3b3022 mud=#4a3e2c clay=#9a8a6c sand=#b6a482 sandPale=#d4c6a4 beach=#c8bb9a grass=#5a7a3c forest=#34532c forestTropical=#365a32 wetland=#384a30 moss=#475430 rock=#6e6556 rockDark=#47423a rockLight=#9a9182 seabedShallow=#8ab0a0 seabedDeep=#17344e reef=#6c9a86 sediment=#8a7752 snow=#eef2f4 seaIce=#dce6ea"
+	} else if i == 3 {
+		r = "soil=#5a4638 soilDark=#3a2f26 laterite=#7a5038 sand=#9a8c74 sandPale=#bcb09a beach=#a89e8e grass=#66703c forest=#345234 forestTropical=#375638 forestDry=#74703e savanna=#8a804a rock=#4a4642 rockDark=#2f2d2a rockLight=#746f68 basalt=#33312e volcanicRock=#2e2c2a seabedShallow=#709c96 seabedDeep=#173049 reef=#688c7e sediment=#756a54 snow=#eef2f4 seaIce=#d8e4e8"
+	} else if i == 4 {
+		r = "soil=#9a8260 soilDark=#6f5c40 sand=#cbb38a sandPale=#e2d2b0 beach=#d6c7a4 grass=#7a844e forest=#456a38 forestTropical=#4a7040 forestDry=#78804c savanna=#a89a62 steppe=#9e9468 rock=#8f8572 rockDark=#605a4c rockLight=#b8ae98 seabedShallow=#8cb0a6 seabedDeep=#193650 reef=#7a9c88 sediment=#ab9872 snow=#eef2f4 seaIce=#dce6ea"
+	}
+}
+
+// realism.js calibration targets for terran, resolved from real-data.js: vegetation anchors, then the
+// sahara_central / iran_plateau / kalahari dry set
+func sp_measured_targets() (r) {
+	r = "rainforest=#162509 forestTropical=#1c2c0d forest=#23300f forestDry=#635d36 boreal=#1c290c grass=#5c5f41 grassDry=#8a7c5a savanna=#9c855d shrub=#55482d steppe=#665839 tundra=#565543 moss=#413e2b wetland=#202e10 crop=#343e1a sand=#bb9a71 sandPale=#d0b58a sandRed=#8e6f4a dust=#c8a97d riverDry=#d0b58a beach=#c8a97d soil=#9a866a soilDark=#8b775c clay=#c2a075 laterite=#886a45 gravel=#988469 rock=#927f64 rockDark=#8b775c rockLight=#b5a489 rockRed=#7f6441 limestone=#d0b58a basalt=#7c6749 scree=#9a866a strata1=#7f6441 strata2=#c2a075 strata3=#8b775c strata4=#d0b58a"
+}

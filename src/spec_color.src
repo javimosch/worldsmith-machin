@@ -1,0 +1,149 @@
+// Colour helpers of upstream src/core/color.js, gen/palettes.js (OKLab shift) and gen/realism.js. Colours are []float{r,g,b}, linear.
+
+func sp_s2l(c) (r) {
+	if c <= 0.04045 {
+		r = c / 12.92
+	} else {
+		r = pow((c + 0.055) / 1.055, 2.4)
+	}
+}
+
+func sp_hexdigit(ch) (r) {
+	if ch >= 97 {
+		r = ch - 87
+	} else if ch >= 65 {
+		r = ch - 55
+	} else {
+		r = ch - 48
+	}
+}
+
+// "#rrggbb" (lower or upper case) -> linear rgb
+func sp_hex(h) (r) {
+	b := bytes(h)
+	c0 := sp_hexdigit(byte_at(b, 1)) * 16 + sp_hexdigit(byte_at(b, 2))
+	c1 := sp_hexdigit(byte_at(b, 3)) * 16 + sp_hexdigit(byte_at(b, 4))
+	c2 := sp_hexdigit(byte_at(b, 5)) * 16 + sp_hexdigit(byte_at(b, 6))
+	r = []float{sp_s2l(float(c0) / 255.0), sp_s2l(float(c1) / 255.0), sp_s2l(float(c2) / 255.0)}
+}
+
+func sp_mix(a, b, t) (r) {
+	r = []float{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t}
+}
+
+func sp_luma(c) (r) { r = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
+
+func sp_min3(v) (r) { r = sp_min(v[0], sp_min(v[1], v[2])) }
+func sp_max3(v) (r) { r = sp_max(v[0], sp_max(v[1], v[2])) }
+func sp_min(a, b) (r) {
+	r = a
+	if b < a { r = b }
+}
+func sp_max(a, b) (r) {
+	r = a
+	if b > a { r = b }
+}
+func sp_clamp(x, lo, hi) (r) {
+	r = x
+	if x < lo {
+		r = lo
+	} else if x > hi {
+		r = hi
+	}
+}
+
+func sp_blackbody(temp) (r) {
+	t := sp_clamp(temp, 1667.0, 25000.0)
+	x := 0.0
+	if t <= 4000.0 {
+		x = -266123900.0 / (t * t * t) - 234358.0 / (t * t) + 877.6956 / t + 0.17991
+	} else {
+		x = -3025846900.0 / (t * t * t) + 2107037.9 / (t * t) + 222.6347 / t + 0.24039
+	}
+	x2 := x * x
+	x3 := x2 * x
+	y := 0.0
+	if t <= 2222.0 {
+		y = -1.1063814 * x3 - 1.3481102 * x2 + 2.18555832 * x - 0.20219683
+	} else if t <= 4000.0 {
+		y = -0.9549476 * x3 - 1.37418593 * x2 + 2.09137015 * x - 0.16748867
+	} else {
+		y = 3.081758 * x3 - 5.8733867 * x2 + 3.75112997 * x - 0.37001483
+	}
+	cx := x / y
+	cy := 1.0
+	cz := (1.0 - x - y) / y
+	cr := 3.2404542 * cx - 1.5371385 * cy - 0.4985314 * cz
+	cg := -0.969266 * cx + 1.8760108 * cy + 0.041556 * cz
+	cb := 0.0556434 * cx - 0.2040259 * cy + 1.0572252 * cz
+	cr = sp_max(0.0, cr)
+	cg = sp_max(0.0, cg)
+	cb = sp_max(0.0, cb)
+	m := sp_max(cr, sp_max(cg, cb))
+	if m == 0.0 { m = 1.0 }
+	r = []float{cr / m, cg / m, cb / m}
+}
+
+// OKLab of linear sRGB
+func sp_lab(c) (r) {
+	l := cbrt(0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2])
+	m := cbrt(0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2])
+	n := cbrt(0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2])
+	r = []float{0.2104542553 * l + 0.793617785 * m - 0.0040720468 * n, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * n, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * n}
+}
+
+// inverse, without the clamp to >= 0
+func sp_unlab(ll, a, b) (r) {
+	l := pow(ll + 0.3963377774 * a + 0.2158037573 * b, 3.0)
+	m := pow(ll - 0.1055613458 * a - 0.0638541728 * b, 3.0)
+	n := pow(ll - 0.0894841775 * a - 1.291485548 * b, 3.0)
+	r = []float{4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * n, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * n, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * n}
+}
+
+func sp_harsh(v, floor_) (r) { r = sp_min3(v) < 0.0 || sp_min3(v) / sp_max(sp_max3(v), 0.000001) < floor_ - 0.0001 }
+
+// palettes.js shift(): hue degrees, chroma factor, lightness offset; cap 0 = none
+func sp_shift(rgb, dh, dc, dl, cap) (r) {
+	lb := sp_lab(rgb)
+	big := lb[0]
+	c0 := hypot(lb[1], lb[2])
+	c := c0 * dc
+	if cap > 0.0 { c = sp_min(c, sp_max(c0, cap)) }
+	h := atan2(lb[2], lb[1]) + (dh * 3.141592653589793) / 180.0
+	big = sp_min(1.0, sp_max(0.0, big + dl * sp_min(1.0, big / 0.5)))
+	floor_ := sp_min(sp_min3(rgb) / sp_max(sp_max3(rgb), 0.000001), 0.15)
+	out := sp_unlab(big, c * 1.0 * cos(h), c * 1.0 * sin(h))
+	if sp_harsh(out, floor_) {
+		lo := 0.0
+		hi := 1.0
+		i := 0
+		while i < 20 {
+			mid := (lo + hi) / 2.0
+			if sp_harsh(sp_unlab(big, c * mid * cos(h), c * mid * sin(h)), floor_) {
+				hi = mid
+			} else {
+				lo = mid
+			}
+			i = i + 1
+		}
+		out = sp_unlab(big, c * lo * cos(h), c * lo * sin(h))
+	}
+	r = []float{sp_max(0.0, out[0]), sp_max(0.0, out[1]), sp_max(0.0, out[2])}
+}
+
+func sp_temper(rgb, knee) (r) {
+	lb := sp_lab(rgb)
+	c := hypot(lb[1], lb[2])
+	r = rgb
+	if c > knee { r = sp_shift(rgb, 0.0, (knee + (c - knee) * 0.25) / c, 0.0, 0.0) }
+}
+
+// realism.js toward(): lightness at weight k, hue and chroma at k * 0.15
+func sp_toward(from, to, k) (r) {
+	a := sp_lab(from)
+	b := sp_lab(to)
+	kl := sp_min(1.0, k)
+	kc := sp_min(1.0, k * 0.15)
+	o := sp_unlab(a[0] + (b[0] - a[0]) * kl, a[1] + (b[1] - a[1]) * kc, a[2] + (b[2] - a[2]) * kc)
+	r = []float{sp_max(0.0, o[0]), sp_max(0.0, o[1]), sp_max(0.0, o[2])}
+}

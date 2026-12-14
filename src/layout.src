@@ -1,0 +1,1217 @@
+// Port of T.buildLayout / T.tectonicParams, vendor/upstream/src/gen/terrain/shaders-elevation.js (MIT, (c) 2026
+// Ovidiu Ionescu), with the parts of hydrologyCore() it uses (grid, quantile). Terran subset: the crater, linea,
+// rift and basin lists are not built (their counts are 0). Needs src/rng.src and src/hydro.src (V3, v3norm,
+// cube_dir, dir_cell, heap_push, heap_pop).
+//
+// ly_build(num, sv): num map[string]float and sv map[string]string hold the spec by dotted path. Returns Ly_layout:
+//   size                 cube face edge of the tectonic textures (96, or 1 without tectonics/continents)
+//   faces                18 pointers, index k*6+f (k = uTec0..2, f = GL cube face): size*size*4 float32 (RGBA32F).
+//                        Empty slice when size == 1.
+//   list_data            pointer to list_width*list_height*4 float32 (RGBA32F)
+//   starts, counts       map[list name] -> first texel / item count ("volcano","crater","linea","rift","basin","atoll")
+//   plates               number of plates (0 without mobile plates)
+//   sd                   signed distance to the continental margin per cell (crustAt); empty without continents
+//   plate, omega         plate id per cell and angular velocity per plate; empty without mobile plates
+// The pointers are alloc'd and owned by the caller (free() when uploaded).
+
+type Ly_tp struct { plates int  size_variation float  major_share float  jaggedness float  warp float  speed float  drift string  drift_coherence float  drift_lat float  drift_lon float  convergence float  transform_share float  collision_bias float  mountain_width float  trench_width float  rift_width float  ridge_width float }
+type Ly_grid struct { gn int  n int  dirs []float  area []float  nb []int  dist []float }
+type Ly_heap struct { k []float  v []int  n int }
+type Ly_src struct { cell int  point V3  normal V3  over int  under int  rate float  collision int }
+type Ly_craton struct { c V3  r float  e float  axis V3  w float }
+type Ly_bounds struct { has bool  convd []float  side []float  conv_rate []float  collision []float  divd []float  div_rate []float  transd []float }
+type Ly_layout struct { size int  faces []int  list_data int  list_width int  list_height int  starts map[string]int  counts map[string]int  plates int  sd []float  plate []int  omega []V3 }
+
+var ly_scratch = alloc(8)
+var ly_perm = ly_make_perm()
+
+// ------------------------------------------------------------------------------------------ JS number semantics
+// Math.fround: what a Float32Array element holds
+func ly_f32(x) (r) {
+	poke_f32(ly_scratch, 0, x)
+	r = float(peek_f32(ly_scratch, 0))
+}
+func ly_min(a, b) (r) {
+	r = a
+	if b < a { r = b }
+}
+func ly_max(a, b) (r) {
+	r = a
+	if b > a { r = b }
+}
+func ly_clamp(x, a, b) (r) {
+	r = x
+	if x < a { r = a } else if x > b { r = b }
+}
+func ly_jround(x) (r) { r = floor(x + 0.5) }
+// V8's Math.hypot (scaled, Kahan-compensated); differs from C hypot in the last bit
+func ly_hyp_add(sum, comp, n) (s, c) {
+	summand := n * n - comp
+	s = sum + summand
+	c = s - sum - summand
+}
+func ly_hypot3(x, y, z) (r) {
+	m := ly_max(ly_max(abs(x), abs(y)), abs(z))
+	r = 0.0
+	if m > 0.0 {
+		s := 0.0
+		c := 0.0
+		s, c = ly_hyp_add(s, c, abs(x) / m)
+		s, c = ly_hyp_add(s, c, abs(y) / m)
+		s, c = ly_hyp_add(s, c, abs(z) / m)
+		r = sqrt(s) * m
+	}
+}
+func ly_hypot2(x, y) (r) {
+	m := ly_max(abs(x), abs(y))
+	r = 0.0
+	if m > 0.0 {
+		s := 0.0
+		c := 0.0
+		s, c = ly_hyp_add(s, c, abs(x) / m)
+		s, c = ly_hyp_add(s, c, abs(y) / m)
+		r = sqrt(s) * m
+	}
+}
+
+// ------------------------------------------------------------------------------------------ vectors
+func ly_add(a, b) (r) { r = V3{a.x + b.x, a.y + b.y, a.z + b.z} }
+func ly_sub(a, b) (r) { r = V3{a.x - b.x, a.y - b.y, a.z - b.z} }
+func ly_scale(a, s) (r) { r = V3{a.x * s, a.y * s, a.z * s} }
+func ly_dot(a, b) (r) { r = a.x * b.x + a.y * b.y + a.z * b.z }
+func ly_cross(a, b) (r) { r = V3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x} }
+func ly_len(a) (r) { r = ly_hypot3(a.x, a.y, a.z) }
+func ly_norm(a) (r) {
+	l := ly_hypot3(a.x, a.y, a.z)
+	if l == 0.0 { l = 1.0 }
+	r = V3{a.x / l, a.y / l, a.z / l}
+}
+func ly_lerp(a, b, t) (r) { r = V3{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t} }
+func ly_rotate(v, k, ang) (r) {
+	c := cos(ang)
+	s := sin(ang)
+	d := ly_dot(k, v) * (1.0 - c)
+	x := ly_cross(k, v)
+	r = V3{v.x * c + x.x * s + k.x * d, v.y * c + x.y * s + k.y * d, v.z * c + x.z * s + k.z * d}
+}
+func ly_perp(n) (r) {
+	a := V3{1.0, 0.0, 0.0}
+	if abs(n.y) < 0.99 { a = V3{0.0, 1.0, 0.0} }
+	r = ly_norm(ly_cross(a, n))
+}
+func ly_rotate_about(p, axis, a) (r) { r = ly_norm(ly_rotate(p, axis, a)) }
+func ly_angle(a, b) (r) { r = 2.0 * asin(ly_min(1.0, ly_hypot3(a.x - b.x, a.y - b.y, a.z - b.z) * 0.5)) }
+
+// ------------------------------------------------------------------------------------------ rng (one-slot slice = JS's mutable stream)
+func ly_rng(g) (r) { r = []Rng{g} }
+func ly_next(r) (x) {
+	g := r[0]
+	g, x = rng_next(g)
+	r[0] = g
+}
+func ly_range(r, lo, hi) (x) { x = lo + (hi - lo) * ly_next(r) }
+func ly_chance(r, p) (x) { x = ly_next(r) < p }
+func ly_int(r, lo, hi) (x) { x = int(floor(float(lo) + float(hi - lo + 1) * ly_next(r))) }
+func ly_fork(r, label) (c) { c = ly_rng(rng_fork(r[0], label)) }
+func ly_unit(r) (v) {
+	z := ly_next(r) * 2.0 - 1.0
+	a := ly_next(r) * 3.141592653589793 * 2.0
+	q := sqrt(ly_max(0.0, 1.0 - z * z))
+	v = V3{q * cos(a), z, q * sin(a)}
+}
+func ly_random_dirs(r, n, min_sep) (out) {
+	out = []V3{}
+	i := 0
+	while i < n && i < 4096 {
+		best := V3{0.0, 0.0, 0.0}
+		best_d := 0.0 - 1.0
+		k := 0
+		while k < 12 {
+			d := ly_unit(r)
+			m := 10.0
+			j := 0
+			while j < len(out) {
+				m = ly_min(m, ly_angle(d, out[j]))
+				j = j + 1
+			}
+			if m > best_d {
+				best_d = m
+				best = d
+			}
+			if m > min_sep { break }
+			k = k + 1
+		}
+		out = append(out, best)
+		i = i + 1
+	}
+}
+func ly_random_tangent(r, p) (t) {
+	a := ly_perp(p)
+	t = ly_norm(ly_rotate(a, p, ly_range(r, 0.0, 3.141592653589793 * 2.0)))
+}
+
+// ------------------------------------------------------------------------------------------ CPU noise
+func ly_ihash(x, y, z, s) (r) {
+	h := imul(u32(x), 0x8da6b343) ^ imul(u32(y), 0xd8163841) ^ imul(u32(z), 0xcb1ab31f) ^ u32(s)
+	h = imul(h ^ (h >> 15), 0x2c1b3c6d)
+	h = imul(h ^ (h >> 12), 0x297a2d39)
+	r = u32(h ^ (h >> 15))
+}
+func ly_make_perm() (p) {
+	p = make([]int, 512)
+	i := 0
+	while i < 256 {
+		p[i] = i
+		i = i + 1
+	}
+	i = 255
+	while i > 0 {
+		j := ly_ihash(i, 17, 3, 0x51ed) % (i + 1)
+		t := p[i]
+		p[i] = p[j]
+		p[j] = t
+		i = i - 1
+	}
+	i = 0
+	while i < 256 {
+		p[256 + i] = p[i]
+		i = i + 1
+	}
+}
+func ly_grad(h, x, y, z) (r) {
+	k := h & 15
+	u := y
+	if k < 8 { u = x }
+	v := z
+	if k < 4 { v = y } else if k == 12 || k == 14 { v = x }
+	if (k & 1) != 0 { u = 0.0 - u }
+	if (k & 2) != 0 { v = 0.0 - v }
+	r = u + v
+}
+func ly_fade(t) (r) { r = t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+func ly_noise3(x, y, z, seed) (r) {
+	xi := int(floor(x))
+	yi := int(floor(y))
+	zi := int(floor(z))
+	xf := x - float(xi)
+	yf := y - float(yi)
+	zf := z - float(zi)
+	s := imul(u32(seed), 0x2c1b3c6d)
+	xx := (xi + (s >> 24)) & 255
+	yy := (yi + (s >> 16)) & 255
+	zz := (zi + (s >> 8)) & 255
+	u := ly_fade(xf)
+	v := ly_fade(yf)
+	w := ly_fade(zf)
+	ka := ly_perm[xx] + yy
+	aa := ly_perm[ka] + zz
+	ab := ly_perm[ka + 1] + zz
+	kb := ly_perm[xx + 1] + yy
+	ba := ly_perm[kb] + zz
+	bb := ly_perm[kb + 1] + zz
+	x1 := xf - 1.0
+	y1 := yf - 1.0
+	z1 := zf - 1.0
+	a := ly_grad(ly_perm[aa], xf, yf, zf)
+	b := ly_grad(ly_perm[ba], x1, yf, zf)
+	c := ly_grad(ly_perm[ab], xf, y1, zf)
+	d := ly_grad(ly_perm[bb], x1, y1, zf)
+	e := ly_grad(ly_perm[aa + 1], xf, yf, z1)
+	f := ly_grad(ly_perm[ba + 1], x1, yf, z1)
+	g := ly_grad(ly_perm[ab + 1], xf, y1, z1)
+	h := ly_grad(ly_perm[bb + 1], x1, y1, z1)
+	k0 := a + u * (b - a)
+	k1 := c + u * (d - c)
+	k2 := e + u * (f - e)
+	k3 := g + u * (h - g)
+	m0 := k0 + v * (k1 - k0)
+	m1 := k2 + v * (k3 - k2)
+	r = m0 + w * (m1 - m0)
+}
+func ly_fbm(d, freq, oct, seed, gain) (s) {
+	s = 0.0
+	a := 0.5
+	f := freq
+	o := 0
+	while o < oct {
+		s = s + a * ly_noise3(d.x * f + float(o) * 7.3, d.y * f - float(o) * 3.1, d.z * f + float(o) * 5.7, seed + o * 31)
+		a = a * gain
+		f = f * 2.03
+		o = o + 1
+	}
+}
+
+// ------------------------------------------------------------------------------------------ grid, heap, fields
+func ly_dir_at(g, c) (d) { d = V3{g.dirs[c * 3], g.dirs[c * 3 + 1], g.dirs[c * 3 + 2]} }
+
+func ly_make_grid(gn) (g) {
+	n := 6 * gn * gn
+	dirs := make([]float, n * 3)
+	area := make([]float, n)
+	nb := make([]int, n * 8)
+	dist := make([]float, n * 8)
+	ox := []int{1, 0 - 1, 0, 0, 1, 0 - 1, 1, 0 - 1}
+	oy := []int{0, 0, 1, 0 - 1, 1, 1, 0 - 1, 0 - 1}
+	c := 0
+	while c < n {
+		u := (float(c % gn) + 0.5) / float(gn) * 2.0 - 1.0
+		v := (float((c / gn) % gn) + 0.5) / float(gn) * 2.0 - 1.0
+		d := cube_dir(c / (gn * gn), u, v)
+		dirs[c * 3] = ly_f32(d.x)
+		dirs[c * 3 + 1] = ly_f32(d.y)
+		dirs[c * 3 + 2] = ly_f32(d.z)
+		area[c] = ly_f32((4.0 / float(gn * gn)) / pow(1.0 + u * u + v * v, 1.5))
+		c = c + 1
+	}
+	c = 0
+	while c < n {
+		f := c / (gn * gn)
+		i := c % gn
+		j := (c / gn) % gn
+		k := 0
+		while k < 8 {
+			x := i + ox[k]
+			y := j + oy[k]
+			m := f * gn * gn + y * gn + x
+			if x < 0 || x >= gn || y < 0 || y >= gn {
+				m = dir_cell(cube_dir(f, (float(x) + 0.5) / float(gn) * 2.0 - 1.0, (float(y) + 0.5) / float(gn) * 2.0 - 1.0), gn)
+			}
+			nb[c * 8 + k] = m
+			dx := dirs[c * 3] - dirs[m * 3]
+			dy := dirs[c * 3 + 1] - dirs[m * 3 + 1]
+			dz := dirs[c * 3 + 2] - dirs[m * 3 + 2]
+			dist[c * 8 + k] = ly_f32(ly_max(0.00001, sqrt(dx * dx + dy * dy + dz * dz)))
+			k = k + 1
+		}
+		c = c + 1
+	}
+	g = Ly_grid{gn, n, dirs, area, nb, dist}
+}
+
+func ly_heap_new() (h) { h = Ly_heap{[]float{}, []int{}, 0} }
+func ly_push(h, key, val) (r) {
+	r = h
+	if r.n == len(r.k) {
+		r.k = append(r.k, 0.0)
+		r.v = append(r.v, 0)
+	}
+	r.n = heap_push(r.k, r.v, r.n, key, val)
+}
+
+func ly_fill(n, x) (a) {
+	a = make([]float, n)
+	i := 0
+	while i < n {
+		a[i] = x
+		i = i + 1
+	}
+}
+func ly_copy(src) (a) {
+	a = make([]float, len(src))
+	i := 0
+	while i < len(src) {
+		a[i] = src[i]
+		i = i + 1
+	}
+}
+
+func ly_blur(g, field, it) (a) {
+	a = ly_copy(field)
+	b := make([]float, g.n)
+	k := 0
+	while k < it {
+		c := 0
+		while c < g.n {
+			s := a[c] * 2.0
+			j := 0
+			while j < 4 {
+				s = s + a[g.nb[c * 8 + j]]
+				j = j + 1
+			}
+			b[c] = ly_f32(s / 6.0)
+			c = c + 1
+		}
+		t := a
+		a = b
+		b = t
+		k = k + 1
+	}
+}
+
+// chord-to-arc distance between grid cell c and a source point
+func ly_chord(g, c, p) (r) {
+	x := g.dirs[c * 3] - p.x
+	y := g.dirs[c * 3 + 1] - p.y
+	z := g.dirs[c * 3 + 2] - p.z
+	h := sqrt(x * x + y * y + z * z) * 0.5
+	if h < 0.3 {
+		r = 2.0 * h * (1.0 + h * h / 6.0)
+	} else {
+		r = 2.0 * asin(ly_min(h, 1.0))
+	}
+}
+
+// multi-source distance field with exact great-circle distance to the propagated source point
+func ly_distance_field(g, sources) (dist, src) {
+	dist = ly_fill(g.n, 10.0)
+	src = make([]int, g.n)
+	c := 0
+	while c < g.n {
+		src[c] = 0 - 1
+		c = c + 1
+	}
+	heap := ly_heap_new()
+	i := 0
+	while i < len(sources) {
+		s := sources[i]
+		d := ly_chord(g, s.cell, s.point)
+		if d < dist[s.cell] {
+			dist[s.cell] = ly_f32(d)
+			src[s.cell] = i
+			heap = ly_push(heap, d, s.cell)
+		}
+		i = i + 1
+	}
+	while heap.n > 0 {
+		cnt := 0
+		key := 0.0
+		cell := 0
+		cnt, key, cell = heap_pop(heap.k, heap.v, heap.n)
+		heap.n = cnt
+		if key > dist[cell] + 0.000001 { continue }
+		si := src[cell]
+		k := 0
+		while k < 8 {
+			m := g.nb[cell * 8 + k]
+			k = k + 1
+			if src[m] == si { continue }
+			d2 := ly_chord(g, m, sources[si].point)
+			if d2 < dist[m] - 0.000001 {
+				dist[m] = ly_f32(d2)
+				src[m] = si
+				heap = ly_push(heap, d2, m)
+			}
+		}
+	}
+}
+
+// area-weighted quantile (hydrologyCore)
+func ly_quantile(g, h, q) (r) {
+	lo := h[0]
+	hi := h[0]
+	c := 1
+	while c < g.n {
+		if h[c] < lo { lo = h[c] }
+		if h[c] > hi { hi = h[c] }
+		c = c + 1
+	}
+	if hi - lo < 0.000000001 {
+		r = lo
+		return
+	}
+	hist := make([]float, 4096)
+	total := 0.0
+	c = 0
+	while c < g.n {
+		b := int((h[c] - lo) / (hi - lo) * 4096.0)
+		if b > 4095 { b = 4095 }
+		hist[b] = hist[b] + g.area[c]
+		total = total + g.area[c]
+		c = c + 1
+	}
+	acc := 0.0
+	i := 0
+	while i < 4096 {
+		if acc + hist[i] >= q * total {
+			w := hist[i]
+			if w == 0.0 { w = 1.0 }
+			r = lo + ((float(i) + (q * total - acc) / w) / 4096.0) * (hi - lo)
+			return
+		}
+		acc = acc + hist[i]
+		i = i + 1
+	}
+	r = hi
+}
+
+// ------------------------------------------------------------------------------------------ spec access
+func ly_num(num, key, d) (r) {
+	r = d
+	if has(num, key) { r = num[key] }
+}
+// numberOr / intOr
+func ly_opt(num, key, d, lo, hi) (r) {
+	r = d
+	if has(num, key) { r = ly_clamp(num[key], lo, hi) }
+}
+func ly_count(num, key, d, lo, hi) (r) {
+	r = d
+	if has(num, key) { r = int(ly_clamp(ly_jround(num[key]), float(lo), float(hi))) }
+}
+
+func ly_tectonic_params(num, sv) (t) {
+	p := "terrain.tectonics."
+	drift := "random"
+	if has(sv, p + "drift") { drift = sv[p + "drift"] }
+	t = Ly_tp{ly_count(num, p + "plates", 15, 2, 48), ly_opt(num, p + "sizeVariation", 1.0, 0.0, 2.5), ly_opt(num, p + "majorShare", 0.45, 0.0, 1.0), ly_opt(num, p + "jaggedness", 1.0, 0.0, 2.5), ly_opt(num, p + "warp", 1.0, 0.0, 3.0), ly_opt(num, p + "speed", 1.0, 0.0, 3.0), drift, ly_opt(num, p + "driftCoherence", 0.75, 0.0, 1.0), ly_opt(num, p + "driftLat", 10.0, 0.0 - 90.0, 90.0), ly_opt(num, p + "driftLon", 0.0, 0.0 - 180.0, 180.0), ly_opt(num, p + "convergence", 0.0, 0.0 - 1.0, 1.0), ly_opt(num, p + "transformShare", 1.0, 0.0, 2.5), ly_opt(num, p + "collisionBias", 0.0, 0.0 - 1.0, 1.0), ly_opt(num, p + "mountainWidth", 1.0, 0.3, 3.0), ly_opt(num, p + "trenchWidth", 1.0, 0.3, 3.0), ly_opt(num, p + "riftWidth", 1.0, 0.3, 3.0), ly_opt(num, p + "ridgeWidth", 1.0, 0.3, 3.0)}
+}
+func ly_plate_seed(num) (r) {
+	r = u32(int(num["noiseSeed"]))
+	if has(num, "terrain.tectonics.seed") { r = u32(int(num["terrain.tectonics.seed"])) }
+}
+
+// ------------------------------------------------------------------------------------------ continental crust
+func ly_build_crust(num, g, rng) (sd) {
+	p := "terrain.continents."
+	n := g.n
+	seed := u32(int(num["noiseSeed"])) ^ 0x1c7a
+	fraction := 0.45
+	if num["ocean.enabled"] != 0.0 { fraction = (1.0 - num["ocean.coverage"]) * 0.95 }
+	land_target := ly_clamp(ly_num(num, p + "fraction", fraction), 0.0005, 0.9995)
+	size := num[p + "size"]
+	frag := num[p + "fragmentation"]
+	major := ly_count(num, p + "count", 6, 1, 20)
+	centres := ly_random_dirs(rng, major, 1.9 / sqrt(float(major)))
+	cratons := []Ly_craton{}
+	i := 0
+	while i < major {
+		rad := 0.0
+		if float(i) < ceil(float(major) * 0.35) {
+			rad = ly_range(rng, 0.55, 0.85) * size
+		} else {
+			rad = ly_range(rng, 0.28, 0.55) * size
+		}
+		e := exp(ly_range(rng, 0.0 - 0.5, 0.5))
+		axis := ly_random_tangent(rng, centres[i])
+		cratons = append(cratons, Ly_craton{centres[i], rad, e, axis, 1.0})
+		i = i + 1
+	}
+	micro := int(ly_jround(float(major) * 2.2 * (0.4 + frag)))
+	i = 0
+	while i < micro {
+		cc := ly_unit(rng)
+		mr := ly_range(rng, 0.05, 0.17) * size
+		me := exp(ly_range(rng, 0.0 - 0.8, 0.8))
+		ma := ly_random_tangent(rng, cc)
+		cratons = append(cratons, Ly_craton{cc, mr, me, ma, 0.8})
+		i = i + 1
+	}
+	cos_reach := make([]float, len(cratons))
+	i = 0
+	while i < len(cratons) {
+		cos_reach[i] = cos(ly_min(3.1, cratons[i].r * 2.6))
+		i = i + 1
+	}
+	phi := make([]float, n)
+	i = 0
+	while i < n {
+		d := ly_dir_at(g, i)
+		wx := ly_fbm(d, 1.35, 4, seed + 1, 0.5)
+		wy := ly_fbm(d, 1.35, 4, seed + 2, 0.5)
+		wz := ly_fbm(d, 1.35, 4, seed + 3, 0.5)
+		vx := ly_fbm(d, 3.7, 3, seed + 4, 0.5)
+		vy := ly_fbm(d, 3.7, 3, seed + 5, 0.5)
+		vz := ly_fbm(d, 3.7, 3, seed + 6, 0.5)
+		q := ly_norm(V3{d.x + wx * 0.55 + vx * 0.18, d.y + wy * 0.55 + vy * 0.18, d.z + wz * 0.55 + vz * 0.18})
+		best := 0.0 - 1.0
+		j := 0
+		while j < len(cratons) {
+			k := cratons[j]
+			cosd := ly_dot(q, k.c)
+			j = j + 1
+			if cosd < cos_reach[j - 1] { continue }
+			dist := ly_angle(q, k.c)
+			t := ly_sub(q, ly_scale(k.c, cosd))
+			tl := ly_len(t)
+			if tl == 0.0 { tl = 0.000001 }
+			ca := ly_dot(t, k.axis) / tl
+			sa := sqrt(ly_max(0.0, 1.0 - ca * ca))
+			m1 := ca / k.e
+			m2 := sa * k.e
+			dm := dist * sqrt(m1 * m1 + m2 * m2)
+			val := k.w * (1.0 - dm / k.r)
+			h := ly_clamp(0.5 + 0.5 * (val - best) / 0.3, 0.0, 1.0)
+			best = best + (val - best) * h + 0.3 * h * (1.0 - h)
+		}
+		phi[i] = ly_f32(best + frag * 1.25 * ly_fbm(d, 2.6, 5, seed + 11, 0.55) + frag * 0.45 * ly_fbm(d, 8.0, 4, seed + 12, 0.55))
+		i = i + 1
+	}
+	th := ly_quantile(g, phi, 1.0 - land_target)
+	sources := []Ly_src{}
+	c := 0
+	while c < n {
+		a := phi[c] - th
+		kk := 0
+		while kk < 4 {
+			m := g.nb[c * 8 + kk]
+			b := phi[m] - th
+			kk = kk + 1
+			if (a > 0.0) == (b > 0.0) { continue }
+			tt := abs(a) / (abs(a) + abs(b) + 0.000000001)
+			pt := ly_norm(ly_lerp(ly_dir_at(g, c), ly_dir_at(g, m), tt))
+			sources = append(sources, Ly_src{c, pt, V3{0.0, 0.0, 0.0}, 0, 0, 0.0, 0})
+		}
+		c = c + 1
+	}
+	raw := []float{}
+	if len(sources) == 0 {
+		fill := 0.0 - 1.0
+		if land_target > 0.5 { fill = 1.0 }
+		raw = ly_fill(n, fill)
+	} else {
+		dist2, src2 := ly_distance_field(g, sources)
+		raw = make([]float, n)
+		c = 0
+		while c < n {
+			sign := 0.0 - 1.0
+			if phi[c] > th { sign = 1.0 }
+			raw[c] = ly_f32(sign * ly_min(1.5, dist2[c]))
+			c = c + 1
+		}
+	}
+	sd = ly_blur(g, raw, 1)
+}
+
+// ------------------------------------------------------------------------------------------ plates
+func ly_plate_motions(num, tp, seeds, centroids, rng) (out) {
+	la := tp.drift_lat * (3.141592653589793 * 2.0 / 360.0)
+	lo := tp.drift_lon * (3.141592653589793 * 2.0 / 360.0)
+	target := V3{cos(la) * cos(lo), sin(la), (0.0 - cos(la)) * sin(lo)}
+	omega := []V3{}
+	i := 0
+	while i < len(seeds) {
+		u := ly_unit(rng)
+		omega = append(omega, ly_scale(u, ly_range(rng, 0.35, 1.0)))
+		i = i + 1
+	}
+	out = []V3{}
+	i = 0
+	while i < len(omega) {
+		w := omega[i]
+		c := centroids[i]
+		o := w
+		if tp.drift != "random" {
+			axis := V3{0.0, 0.0, 0.0}
+			sign := 0.0 - 1.0
+			if ly_dot(w, c) >= 0.0 { sign = 1.0 }
+			if tp.drift == "assembly" {
+				axis = ly_cross(c, target)
+			} else if tp.drift == "breakup" {
+				axis = ly_cross(target, c)
+			} else if tp.drift == "zonal" {
+				axis = V3{0.0, sign, 0.0}
+			} else if tp.drift == "poleward" {
+				up := 0.0 - 1.0
+				if c.y >= 0.0 { up = 1.0 }
+				axis = ly_cross(c, V3{0.0, up, 0.0})
+			} else if tp.drift == "swirl" {
+				axis = ly_scale(c, sign)
+			}
+			if ly_len(axis) > 0.0001 {
+				speed := ly_len(w)
+				mix := ly_lerp(ly_scale(w, 1.0 / speed), ly_norm(axis), tp.drift_coherence)
+				if ly_len(mix) > 0.0001 { o = ly_scale(ly_norm(mix), speed) }
+			}
+		}
+		key := "terrain.tectonics.motions." + str(i) + "."
+		if has(num, key + "heading") {
+			north := ly_sub(V3{0.0, 1.0, 0.0}, ly_scale(c, c.y))
+			if ly_len(north) > 0.0001 { north = ly_norm(north) } else { north = V3{1.0, 0.0, 0.0} }
+			east := ly_cross(north, c)
+			hd := num[key + "heading"] * (3.141592653589793 * 2.0 / 360.0)
+			v := ly_add(ly_scale(north, cos(hd)), ly_scale(east, sin(hd)))
+			o = ly_scale(ly_norm(ly_cross(c, v)), ly_opt(num, key + "speed", 0.7, 0.0, 2.0))
+		} else if has(num, key + "speed") && ly_len(o) > 0.000001 {
+			o = ly_scale(ly_norm(o), ly_opt(num, key + "speed", 0.7, 0.0, 2.0))
+		}
+		if tp.speed != 1.0 { o = ly_scale(o, tp.speed) }
+		out = append(out, o)
+		i = i + 1
+	}
+}
+
+func ly_build_plates(num, tp, g, rng) (plate, omega) {
+	np := tp.plates
+	n := g.n
+	seed := ly_plate_seed(num) ^ 0x9a7e
+	seeds := ly_random_dirs(rng, np, 2.2 / sqrt(float(np)))
+	major := int(ceil(float(np) * tp.major_share))
+	rate := []float{}
+	i := 0
+	while i < len(seeds) {
+		x := 0.0
+		if i < major { x = ly_range(rng, 1.0, 1.7) } else { x = ly_range(rng, 0.35, 0.8) }
+		rate = append(rate, pow(x, tp.size_variation))
+		i = i + 1
+	}
+	jag := tp.jaggedness
+	resist := make([]float, n)
+	i = 0
+	while i < n {
+		d := ly_dir_at(g, i)
+		resist[i] = ly_f32(exp(jag * (1.8 * ly_fbm(d, 2.7, 4, seed, 0.5) + 0.7 * ly_fbm(d, 9.0, 3, seed + 1, 0.5))))
+		i = i + 1
+	}
+	plate = make([]int, n)
+	i = 0
+	while i < n {
+		plate[i] = 0 - 1
+		i = i + 1
+	}
+	heap := ly_heap_new()
+	i = 0
+	while i < len(seeds) {
+		heap = ly_push(heap, 0.0, dir_cell(seeds[i], g.gn) * 64 + i)
+		i = i + 1
+	}
+	while heap.n > 0 {
+		cnt := 0
+		cost := 0.0
+		it := 0
+		cnt, cost, it = heap_pop(heap.k, heap.v, heap.n)
+		heap.n = cnt
+		c := it / 64
+		pl := it & 63
+		if plate[c] >= 0 { continue }
+		plate[c] = pl
+		k := 0
+		while k < 8 {
+			m := g.nb[c * 8 + k]
+			k = k + 1
+			if plate[m] >= 0 { continue }
+			jitter := 0.35 + 1.3 * (float(ly_ihash(m, pl, 7, seed)) / 4294967296.0)
+			if jag != 1.0 { jitter = ly_max(0.08, 1.0 + (jitter - 1.0) * jag) }
+			heap = ly_push(heap, cost + (g.dist[c * 8 + k - 1] * resist[m] * jitter) / rate[pl], m * 64 + pl)
+		}
+	}
+	sums := make([]V3, len(seeds))
+	c2 := 0
+	while c2 < n {
+		sums[plate[c2]] = ly_add(sums[plate[c2]], ly_dir_at(g, c2))
+		c2 = c2 + 1
+	}
+	centroids := []V3{}
+	i = 0
+	while i < len(seeds) {
+		if ly_len(sums[i]) > 0.001 {
+			centroids = append(centroids, ly_norm(sums[i]))
+		} else {
+			centroids = append(centroids, seeds[i])
+		}
+		i = i + 1
+	}
+	motion := rng
+	if has(num, "terrain.tectonics.motionSeed") {
+		motion = ly_rng(rng_fork(rng_new(u32(int(num["terrain.tectonics.motionSeed"]))), "motion"))
+	}
+	omega = ly_plate_motions(num, tp, seeds, centroids, motion)
+}
+
+// boundary analysis -> distance fields per boundary class
+func ly_build_boundaries(num, tp, g, plate, omega, sd) (out) {
+	n := g.n
+	cells := []int{}
+	closing := make([]float, n)
+	shear := make([]float, n)
+	isb := make([]int, n)
+	other := make([]int, n)
+	point := make([]V3, n)
+	normal := make([]V3, n)
+	c := 0
+	while c < n {
+		a := plate[c]
+		p := ly_dir_at(g, c)
+		sum := V3{0.0, 0.0, 0.0}
+		cnt := 0
+		b := 0 - 1
+		k := 0
+		while k < 8 {
+			m := g.nb[c * 8 + k]
+			k = k + 1
+			if plate[m] == a { continue }
+			if b < 0 { b = plate[m] }
+			if plate[m] != b { continue }
+			sum = ly_add(sum, ly_dir_at(g, m))
+			cnt = cnt + 1
+		}
+		if cnt > 0 {
+			q := ly_norm(ly_scale(sum, 1.0 / float(cnt)))
+			t := ly_norm(ly_sub(q, ly_scale(p, ly_dot(q, p))))
+			rel := ly_sub(ly_cross(omega[a], p), ly_cross(omega[b], p))
+			closing[c] = ly_f32(ly_dot(rel, t))
+			shear[c] = ly_f32(ly_len(ly_sub(rel, ly_scale(t, closing[c]))))
+			isb[c] = 1
+			other[c] = b
+			point[c] = ly_norm(ly_add(p, q))
+			normal[c] = t
+			cells = append(cells, c)
+		}
+		c = c + 1
+	}
+	it := 0
+	while it < 6 {
+		next := ly_copy(closing)
+		ns := ly_copy(shear)
+		i := 0
+		while i < len(cells) {
+			cc := cells[i]
+			s := closing[cc] * 2.0
+			sh := shear[cc] * 2.0
+			w := 2
+			j := 0
+			while j < 8 {
+				m2 := g.nb[cc * 8 + j]
+				j = j + 1
+				if isb[m2] == 0 { continue }
+				if (plate[m2] == plate[cc] && other[m2] == other[cc]) || (plate[m2] == other[cc] && other[m2] == plate[cc]) {
+					s = s + closing[m2]
+					sh = sh + shear[m2]
+					w = w + 1
+				}
+			}
+			next[cc] = ly_f32(s / float(w))
+			ns[cc] = ly_f32(sh / float(w))
+			i = i + 1
+		}
+		closing = next
+		shear = ns
+		it = it + 1
+	}
+	conv := []Ly_src{}
+	div := []Ly_src{}
+	trans := []Ly_src{}
+	seed := ly_plate_seed(num) ^ 0x33b1
+	push := tp.convergence * 0.5
+	ts := tp.transform_share
+	land_edge := 0.0 - 0.015 - 0.12 * tp.collision_bias
+	ci := 0
+	while ci < len(cells) {
+		e := cells[ci]
+		ci = ci + 1
+		pa_ := plate[e]
+		pb_ := other[e]
+		cl := closing[e] + push
+		sh2 := shear[e]
+		mag := ly_hypot2(cl, sh2) + 0.000001
+		none := V3{0.0, 0.0, 0.0}
+		if cl > 0.3 * ts * mag && cl > 0.12 {
+			pe := ly_dir_at(g, e)
+			qa := ly_norm(ly_sub(pe, ly_scale(normal[e], 0.045)))
+			qb := ly_norm(ly_add(pe, ly_scale(normal[e], 0.045)))
+			land_a := sd[dir_cell(qa, g.gn)] > land_edge
+			land_b := sd[dir_cell(qb, g.gn)] > land_edge
+			lo := pa_
+			hi := pb_
+			if pb_ < pa_ {
+				lo = pb_
+				hi = pa_
+			}
+			over := 0
+			collision := 0
+			if land_a && !land_b {
+				over = pa_
+			} else if !land_a && land_b {
+				over = pb_
+			} else {
+				over = hi
+				if (ly_ihash(lo, hi, 3, seed) & 1) != 0 { over = lo }
+				if land_a && land_b { collision = 1 }
+			}
+			nrm := normal[e]
+			under := pa_
+			if over == pa_ {
+				nrm = ly_scale(normal[e], 0.0 - 1.0)
+				under = pb_
+			}
+			conv = append(conv, Ly_src{e, point[e], nrm, over, under, ly_clamp(cl / 1.1, 0.15, 1.0), collision})
+		} else if cl < (0.0 - 0.3) * ts * mag && cl < 0.0 - 0.12 {
+			div = append(div, Ly_src{e, point[e], none, 0, 0, ly_clamp((0.0 - cl) / 1.1, 0.15, 1.0), 0})
+		} else if sh2 > 0.15 / ly_max(ts, 0.05) {
+			trans = append(trans, Ly_src{e, point[e], none, 0, 0, ly_clamp(sh2 / 1.1, 0.1, 1.0), 0})
+		}
+	}
+	convd := ly_fill(n, 10.0)
+	side := make([]float, n)
+	conv_rate := make([]float, n)
+	coll := make([]float, n)
+	divd := ly_fill(n, 10.0)
+	div_rate := make([]float, n)
+	transd := ly_fill(n, 10.0)
+	if len(conv) > 0 {
+		fd, fs := ly_distance_field(g, conv)
+		c = 0
+		while c < n {
+			s3 := conv[fs[c]]
+			convd[c] = fd[c]
+			sv := 0.0 - 1.0
+			if plate[c] == s3.over {
+				sv = 1.0
+			} else if plate[c] != s3.under {
+				if ly_dot(ly_sub(ly_dir_at(g, c), s3.point), s3.normal) > 0.0 { sv = 1.0 }
+			}
+			side[c] = sv
+			conv_rate[c] = ly_f32(s3.rate)
+			coll[c] = float(s3.collision)
+			c = c + 1
+		}
+		side = ly_blur(g, side, 4)
+		conv_rate = ly_blur(g, conv_rate, 6)
+		coll = ly_blur(g, coll, 5)
+		convd = ly_blur(g, convd, 1)
+	}
+	if len(div) > 0 {
+		dd, ds := ly_distance_field(g, div)
+		c = 0
+		while c < n {
+			divd[c] = dd[c]
+			div_rate[c] = ly_f32(div[ds[c]].rate)
+			c = c + 1
+		}
+		div_rate = ly_blur(g, div_rate, 6)
+		divd = ly_blur(g, divd, 1)
+	}
+	if len(trans) > 0 {
+		td, tsrc := ly_distance_field(g, trans)
+		transd = ly_blur(g, td, 1)
+	}
+	out = Ly_bounds{true, convd, side, conv_rate, coll, divd, div_rate, transd}
+}
+
+// old, eroded mountain belts: warped random arcs inside the continents
+func ly_build_orogens(num, g, sd, rng) (dist) {
+	amount := num["terrain.tectonics.oldOrogens"]
+	dist = ly_fill(g.n, 10.0)
+	if amount <= 0.0 { return }
+	sources := []Ly_src{}
+	count := int(ly_clamp(ly_jround(9.0 * ly_min(2.0, amount)), 0.0, 64.0))
+	noise_seed := u32(int(num["noiseSeed"]))
+	tries := 0
+	made := 0
+	while made < count && tries < 400 {
+		tries = tries + 1
+		p := ly_unit(rng)
+		if sd[dir_cell(p, g.gn)] < 0.06 { continue }
+		t := ly_random_tangent(rng, p)
+		arc := ly_range(rng, 0.25, 0.9)
+		step := 0.012
+		curve := ly_range(rng, 0.0 - 1.6, 1.6)
+		s := 0.0
+		while s < arc {
+			c := dir_cell(p, g.gn)
+			if sd[c] < 0.0 - 0.02 { break }
+			sources = append(sources, Ly_src{c, p, V3{0.0, 0.0, 0.0}, 0, 0, 0.0, 0})
+			axis := ly_norm(ly_cross(p, t))
+			p = ly_rotate_about(p, axis, step)
+			t = ly_norm(ly_sub(t, ly_scale(p, ly_dot(t, p))))
+			t = ly_norm(ly_rotate(t, p, (curve + 4.0 * ly_fbm(p, 6.0, 2, noise_seed, 0.5)) * step))
+			s = s + step
+		}
+		made = made + 1
+	}
+	if len(sources) > 0 {
+		d2, s2 := ly_distance_field(g, sources)
+		dist = d2
+	}
+	dist = ly_blur(g, dist, 1)
+}
+
+// ------------------------------------------------------------------------------------------ feature lists
+func ly_quad(out, d, a) (r) {
+	r = append(out, d.x)
+	r = append(r, d.y)
+	r = append(r, d.z)
+	r = append(r, a)
+}
+func ly_item(out, d, a, b, c, e, f) (r) {
+	r = ly_quad(out, d, a)
+	r = append(r, b)
+	r = append(r, c)
+	r = append(r, e)
+	r = append(r, f)
+}
+func ly_sd_at(sd, g, p) (r) {
+	r = 1.0
+	if len(sd) > 0 { r = sd[dir_cell(p, g.gn)] }
+}
+
+// out: 8 floats per volcano; atolls: 4 floats per atoll
+func ly_volcano_list(num, tp, g, sd, plate, omega, b, rng) (out, atolls) {
+	p_ := "terrain.volcanoes."
+	out = []float{}
+	atolls = []float{}
+	ocean := num["ocean.enabled"] != 0.0
+	warm := num["climate.equatorTemp"] > 20.0
+	chains := num[p_ + "chains"]
+	size := num[p_ + "size"]
+	height := num[p_ + "height"]
+	hs := ly_count(num, p_ + "hotspots", 5, 0, 20)
+	h := 0
+	while h < hs {
+		h = h + 1
+		p := ly_unit(rng)
+		oceanic := ly_sd_at(sd, g, p) < 0.0 - 0.05
+		w := V3{0.0, 0.0, 0.0}
+		if len(plate) > 0 { w = omega[plate[dir_cell(p, g.gn)]] } else { w = ly_unit(rng) }
+		axis := ly_norm(w)
+		chain := int(ly_jround(ly_range(rng, 4.0, 13.0) * chains))
+		spacing := ly_range(rng, 0.022, 0.05)
+		sign := 0.0 - 1.0
+		if ly_chance(rng, 0.5) { sign = 1.0 }
+		along := 0.0
+		k := 0
+		while k <= chain && len(out) < 150 * 8 {
+			t := 0.0
+			if chain != 0 { t = float(k) / float(chain) }
+			if k != 0 { along = along + spacing * ly_range(rng, 0.45, 1.75) }
+			base := ly_rotate_about(p, axis, sign * along)
+			u := ly_unit(rng)
+			q := ly_norm(ly_add(base, ly_scale(u, 0.016 * ly_next(rng))))
+			radius := ly_range(rng, 0.018, 0.043) * size * (1.0 - 0.5 * t)
+			if ly_chance(rng, 0.18) { radius = radius * 1.45 }
+			k = k + 1
+			if k > 2 && ly_chance(rng, 0.15) { continue }
+			if ocean && ly_sd_at(sd, g, q) < 0.0 - 0.03 {
+				if warm && t > 0.45 && abs(q.y) < 0.45 && num["terrain.atolls.density"] > 0.0 {
+					atolls = ly_quad(atolls, q, radius * ly_range(rng, 0.35, 0.6))
+				} else {
+					flat := 0.05
+					if k == 1 { flat = 0.09 }
+					out = ly_item(out, q, radius * 1.7, (0.16 - 0.2 * t + ly_range(rng, 0.0 - 0.04, 0.05)) * height, flat, t, 0.0)
+				}
+			} else if !oceanic || k == 1 {
+				kind := 1.0
+				if k == 1 { kind = 2.0 }
+				out = ly_item(out, q, radius * 1.3, ly_range(rng, 0.08, 0.2) * height * (1.0 - 0.7 * t), 0.14, t, kind)
+			}
+		}
+	}
+	if b.has && num[p_ + "arcs"] > 0.0 {
+		mw := tp.mountain_width
+		cand := []int{}
+		c := 0
+		while c < g.n {
+			if b.side[c] > 0.4 && b.convd[c] > 0.022 * mw && b.convd[c] < 0.05 * mw && b.conv_rate[c] > 0.3 && b.collision[c] < 0.3 { cand = append(cand, c) }
+			c = c + 1
+		}
+		i := len(cand) - 1
+		while i > 0 {
+			j := ly_int(rng, 0, i)
+			tmp := cand[i]
+			cand[i] = cand[j]
+			cand[j] = tmp
+			i = i - 1
+		}
+		placed := []V3{}
+		max_arc := int(ly_clamp(ly_jround(70.0 * num[p_ + "arcs"]), 0.0, 300.0))
+		ci := 0
+		while ci < len(cand) {
+			if len(placed) >= max_arc || len(out) >= 200 * 8 { break }
+			cell := cand[ci]
+			ci = ci + 1
+			pa := ly_norm(ly_add(ly_dir_at(g, cell), ly_scale(ly_unit(rng), 0.006)))
+			near := false
+			m := 0
+			while m < len(placed) {
+				if ly_angle(pa, placed[m]) < 0.03 {
+					near = true
+					break
+				}
+				m = m + 1
+			}
+			if near { continue }
+			placed = append(placed, pa)
+			isle := ly_sd_at(sd, g, pa) < 0.0 - 0.02
+			rad := ly_range(rng, 0.009, 0.019) * size
+			hgt := 0.0
+			kind2 := 1.0
+			if isle {
+				rad = rad * 1.8
+				hgt = ly_range(rng, 0.02, 0.2) * height
+				kind2 = 0.0
+			} else {
+				rad = rad * 1.0
+				hgt = ly_range(rng, 0.1, 0.32) * height
+			}
+			out = ly_item(out, pa, rad, hgt, 0.07, ly_next(rng), kind2)
+		}
+	}
+	count := ly_count(num, p_ + "count", 0, 0, 236)
+	n := 0
+	while n < count && len(out) < 236 * 8 {
+		n = n + 1
+		pv := ly_unit(rng)
+		big := ly_chance(rng, 0.25)
+		vr := 0.0
+		if big { vr = ly_range(rng, 0.035, 0.07) * size } else { vr = ly_range(rng, 0.01, 0.028) * size }
+		top := 0.2
+		if big { top = 0.35 }
+		vh := ly_range(rng, 0.08, top) * height
+		vc := ly_range(rng, 0.1, 0.25)
+		age := ly_next(rng)
+		vt := 2.0
+		if !big {
+			vt = 4.0
+			if ly_chance(rng, 0.6) { vt = 1.0 }
+		}
+		out = ly_item(out, pv, vr, vh, vc, age, vt)
+	}
+	shields := ly_count(num, p_ + "shields", 0, 0, 6)
+	if shields > 0 {
+		dirs := ly_random_dirs(rng, shields, 0.8)
+		s := 0
+		while s < shields && len(out) < 240 * 8 {
+			sr := ly_range(rng, 0.09, 0.2) * size
+			sh := ly_range(rng, 0.55, 1.0) * height
+			sc := ly_range(rng, 0.08, 0.14)
+			out = ly_item(out, dirs[s], sr, sh, sc, ly_next(rng) * 0.5, 2.0)
+			s = s + 1
+		}
+	}
+}
+
+// appends to the atolls volcano_list started; returns the final list
+func ly_atoll_list(num, g, sd, rng, atolls) (out) {
+	out = []float{}
+	dens := num["terrain.atolls.density"]
+	if !(dens > 0.0) || num["ocean.enabled"] == 0.0 || num["climate.equatorTemp"] < 21.0 { return }
+	all := atolls
+	clusters := int(ly_clamp(ly_jround(dens * 14.0), 0.0, 14.0))
+	tries := 0
+	made := 0
+	while made < clusters && tries < 500 {
+		tries = tries + 1
+		c := ly_unit(rng)
+		if abs(c.y) > 0.4 || (len(sd) > 0 && ly_sd_at(sd, g, c) > 0.0 - 0.1) { continue }
+		made = made + 1
+		axis := ly_random_tangent(rng, c)
+		k := ly_int(rng, 2, 9)
+		i := 0
+		while i < k && len(all) < 150 * 4 {
+			i = i + 1
+			a := ly_scale(axis, ly_range(rng, 0.0 - 0.12, 0.12))
+			p := ly_norm(ly_add(c, ly_add(a, ly_scale(ly_unit(rng), 0.03))))
+			if len(sd) > 0 && ly_sd_at(sd, g, p) > 0.0 - 0.06 { continue }
+			all = ly_quad(all, p, ly_range(rng, 0.006, 0.022))
+		}
+	}
+	i2 := 0
+	while i2 < len(all) && i2 < 180 * 4 {
+		out = append(out, all[i2])
+		i2 = i2 + 1
+	}
+}
+
+// ------------------------------------------------------------------------------------------ layout
+func ly_put(ptr, at, x) { poke_f32(ptr, at * 4, x) }
+
+func ly_build(num, sv) (l) {
+	continents := num["terrain.continents.enabled"] != 0.0
+	mobile := num["terrain.tectonics.enabled"] != 0.0
+	need := continents || mobile
+	noise_seed := u32(int(num["noiseSeed"]))
+	root := ly_rng(rng_new(noise_seed ^ 0x5eed7ec))
+	gn := 32
+	if need { gn = 96 }
+	g := ly_make_grid(gn)
+	tp := ly_tectonic_params(num, sv)
+	sd := []float{}
+	plate := []int{}
+	omega := []V3{}
+	orogen := []float{}
+	b := Ly_bounds{false, []float{}, []float{}, []float{}, []float{}, []float{}, []float{}, []float{}}
+	if continents { sd = ly_build_crust(num, g, ly_fork(root, "crust")) }
+	if mobile {
+		own := root
+		if has(num, "terrain.tectonics.seed") { own = ly_rng(rng_new(ly_plate_seed(num) ^ 0x5eed7ec)) }
+		pl_, om_ := ly_build_plates(num, tp, g, ly_fork(own, "plates"))
+		plate = pl_
+		omega = om_
+		crust := sd
+		if len(sd) == 0 { crust = ly_fill(g.n, 1.0) }
+		b = ly_build_boundaries(num, tp, g, plate, omega, crust)
+		orogen = ly_build_orogens(num, g, crust, ly_fork(root, "orogens"))
+	}
+	volcano, started := ly_volcano_list(num, tp, g, sd, plate, omega, b, ly_fork(root, "volcano"))
+	atoll := ly_atoll_list(num, g, sd, ly_fork(root, "atoll"), started)
+
+	// pack the lists into an RGBA32F strip: item i of a list starts at start + i * stride
+	starts := make(map[string]int)
+	counts := make(map[string]int)
+	nv := len(volcano) / 8
+	na := len(atoll) / 4
+	starts["volcano"] = 0
+	counts["volcano"] = nv
+	starts["crater"] = nv * 2
+	counts["crater"] = 0
+	starts["linea"] = nv * 2
+	counts["linea"] = 0
+	starts["rift"] = nv * 2
+	counts["rift"] = 0
+	starts["basin"] = nv * 2
+	counts["basin"] = 0
+	starts["atoll"] = nv * 2
+	counts["atoll"] = na
+	texels := nv * 2 + na
+	height := (texels + 255) / 256
+	if height < 1 { height = 1 }
+	data := alloc(256 * height * 4 * 4)
+	i := 0
+	while i < len(volcano) {
+		ly_put(data, i, volcano[i])
+		i = i + 1
+	}
+	i = 0
+	while i < len(atoll) {
+		ly_put(data, nv * 8 + i, atoll[i])
+		i = i + 1
+	}
+
+	faces := []int{}
+	size := 1
+	if need {
+		size = gn
+		seed := ly_plate_seed(num)
+		per := gn * gn
+		i = 0
+		while i < 18 {
+			faces = append(faces, alloc(per * 16))
+			i = i + 1
+		}
+		c := 0
+		while c < g.n {
+			f := c / per
+			at := (c % per) * 4
+			a0 := faces[f]
+			a1 := faces[6 + f]
+			a2 := faces[12 + f]
+			crustv := 1.0
+			if len(sd) > 0 { crustv = sd[c] }
+			ly_put(a0, at, crustv)
+			if b.has {
+				ly_put(a0, at + 1, b.convd[c])
+				ly_put(a0, at + 2, b.side[c])
+				ly_put(a0, at + 3, b.conv_rate[c])
+				ly_put(a1, at, b.divd[c])
+				ly_put(a1, at + 1, b.div_rate[c])
+				ly_put(a1, at + 2, b.transd[c])
+				ly_put(a1, at + 3, b.collision[c])
+				ly_put(a2, at + 2, ly_clamp(b.divd[c] / 0.55, 0.0, 1.0))
+			} else {
+				ly_put(a0, at + 1, 10.0)
+				ly_put(a1, at, 10.0)
+				ly_put(a1, at + 2, 10.0)
+				ly_put(a2, at + 2, 0.6)
+			}
+			pid := 0
+			if len(plate) > 0 { pid = plate[c] }
+			oro := 10.0
+			if len(orogen) > 0 { oro = orogen[c] }
+			ly_put(a2, at, oro)
+			ly_put(a2, at + 1, float(ly_ihash(pid, 11, 3, seed) % 1000) / 1000.0)
+			c = c + 1
+		}
+	}
+	nplates := 0
+	if mobile { nplates = tp.plates }
+	l = Ly_layout{size, faces, data, 256, height, starts, counts, nplates, sd, plate, omega}
+}

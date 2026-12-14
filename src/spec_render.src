@@ -1,0 +1,251 @@
+// render/terrestrial/defaults.js for terran: applyDefaults and finalizeDefaults.
+
+func sp_render(num, strs, g) {
+	v := 0.0
+	num["display.exposure"] = 1.34
+	num["display.adaptation"] = 1.0
+	sp_nums(num, "ocean.", "waves=1 foam=1")
+
+	strs["atmosphere.preset"] = "earth"
+	g, v = sp_r3(g, 0.94, 1.08)
+	num["atmosphere.density"] = v
+	g, v = sp_r3(g, 0.8, 1.2)
+	num["atmosphere.haziness"] = v
+	sp_put3(num, "atmosphere.tint", []float{1.0, 1.0, 1.0})
+	sp_nums(num, "clouds.", "amount=1 opacity=1 altitude=0.0052 eddy=1 shadow=1")
+	g, v = sp_r3(g, 0.0075, 0.0095)
+	num["clouds.thickness"] = v
+	g, v = sp_r3(g, 0.0011, 0.0019)
+	num["clouds.drift"] = v
+	sp_nums(num, "night.", "lights=1 glow=1 ambient=1 pulse=0 lightning=1 scatter=0.35")
+	sp_put3(num, "night.lightningColor", []float{0.7, 0.77, 1.0})
+	g, v = rng_range(g, 0.75, 1.25)
+	num["aurora.intensity"] = sp_round(0.5 * v, 3)
+	sp_put3(num, "aurora.color", sp_hex("#5cff8a"))
+	sp_put3(num, "aurora.color2", sp_hex("#d8305c"))
+	sp_put3(num, "aurora.color3", sp_hex("#8a5cff"))
+	g, v = sp_r3(g, 69.0, 76.0)
+	num["aurora.latitude"] = v
+	g, v = sp_r3(g, 7.0, 15.0)
+	num["aurora.tilt"] = v
+	g, v = sp_r3(g, 0.85, 1.2)
+	num["aurora.width"] = v
+	num["aurora.speed"] = 1.0
+	sp_rings(num, strs, rng_fork(g, "rings"), rng_fork(g, "ringon"))
+	sp_nums(num, "shading.", "relief=1 detail=1 closeup=1 terrainShadows=1")
+	sp_moons(num, strs, rng_fork(g, "moons"))
+	num["display.moons"] = 1.0
+}
+
+func sp_rings(num, strs, g, on) {
+	roll := 0.0
+	on, roll = rng_next(on)
+	num["rings.enabled"] = 0.0
+	if roll < 0.03 { num["rings.enabled"] = 1.0 }
+	names := []string{"icy", "pale", "rocky", "dusty", "thin"}
+	colors := []string{"#e6dac2", "#c8d4da", "#8d7b6a", "#b98a62", "#9a948c"}
+	colors2 := []string{"#b3a590", "#8f9aa6", "#5a4f46", "#7a5846", "#6a645e"}
+	opacity := []float{1.0, 0.8, 0.85, 0.45, 0.9}
+	dust := []float{0.08, 0.15, 0.25, 0.85, 0.2}
+	i := 0
+	g, i = sp_weighted(g, []float{4.0, 2.0, 2.0, 1.0, 1.0})
+	v := 0.0
+	g, v = rng_range(g, 1.38, 1.62)
+	inner := sp_round(v, 3)
+	num["rings.inner"] = inner
+	g, v = rng_range(g, 0.55, 1.0)
+	num["rings.outer"] = sp_round(inner + v, 3)
+	strs["rings.style"] = names[i]
+	strs["rings.baseStyle"] = names[i]
+	sp_put3(num, "rings.color", sp_hex(colors[i]))
+	sp_put3(num, "rings.color2", sp_hex(colors2[i]))
+	num["rings.opacity"] = opacity[i]
+	num["rings.brightness"] = 1.15
+	num["rings.dust"] = dust[i]
+	n := 0
+	g, n = rng_int(g, 1, 999999)
+	num["rings.seed"] = float(n)
+}
+
+func sp_jitter3(g, c, k) (ng, out) {
+	ng = g
+	out = make([]float, 3)
+	i := 0
+	while i < 3 {
+		v := 0.0
+		ng, v = rng_range(ng, 0.0 - k, k)
+		out[i] = sp_clamp(c[i] * (1.0 + v), 0.0, 1.0)
+		i = i + 1
+	}
+}
+
+func sp_moons(num, strs, g) {
+	count := 0
+	g, count = sp_weighted(g, []float{0.4, 0.45, 0.13, 0.02})
+	// kinds: rocky regolith icy rust dark
+	names := []string{"rocky", "regolith", "icy", "rust", "dark"}
+	color := []string{"#8a847c", "#9c968e", "#cfd6da", "#a06a4c", "#4c4844"}
+	color2 := []string{"#4e4a46", "#6a655f", "#8c7766", "#5a3a2e", "#2e2b29"}
+	craters := []float{1.0, 1.25, 0.45, 0.9, 1.1}
+	maria := []float{0.5, 0.15, 0.15, 0.4, 0.3}
+	relief := []float{1.0, 1.2, 0.6, 1.0, 1.0}
+	lineae := []float{0.0, 0.0, 1.0, 0.0, 0.0}
+	side := 1.0
+	if sin((48.0 * 3.141592653589793) / 180.0) < 0.0 { side = -1.0 }
+	i := 0
+	while i < count {
+		t := 0
+		g, t = sp_weighted(g, []float{5.0, 2.0, 2.0, 1.0, 1.0})
+		distance := 0.0
+		if i == 0 {
+			g, distance = rng_range(g, 3.6, 5.6)
+		} else {
+			g, distance = rng_range(g, 5.5 + float(i) * 1.2, 8.0 + float(i) * 2.2)
+		}
+		p := "moons." + str(i) + "."
+		v := 0.0
+		if i == 0 {
+			g, v = rng_range(g, 0.13, 0.27)
+		} else {
+			g, v = rng_range(g, 0.055, 0.13)
+		}
+		num[p + "radius"] = sp_round(v, 3)
+		num[p + "distance"] = sp_round(distance, 3)
+		g, v = rng_range(g, 134.0, 152.0)
+		flip := 1.0
+		if i == 1 { flip = -1.0 }
+		num[p + "azimuth"] = sp_round(flip * side * v, 1)
+		sign := -1.0
+		if i != 2 {
+			odds := 0.65
+			if i == 1 { odds = 0.5 }
+			c := 0.0
+			g, c = rng_next(g)
+			if c < odds { sign = 1.0 }
+		}
+		low := 7.0
+		if i == 1 { low = 12.0 }
+		g, v = rng_range(g, low, 18.0)
+		num[p + "elevation"] = sp_round(sign * v, 1)
+		num[p + "speed"] = sp_round(0.014 * pow(4.0 / distance, 1.5), 5)
+		strs[p + "type"] = names[t]
+		col := []float{}
+		g, col = sp_jitter3(g, sp_hex(color[t]), 0.12)
+		sp_put3(num, p + "color", col)
+		g, col = sp_jitter3(g, sp_hex(color2[t]), 0.12)
+		sp_put3(num, p + "color2", col)
+		g, v = rng_range(g, 0.8, 1.2)
+		num[p + "craters"] = sp_round(craters[t] * v, 3)
+		g, v = rng_range(g, 0.6, 1.3)
+		num[p + "maria"] = sp_round(maria[t] * v, 3)
+		num[p + "relief"] = relief[t]
+		num[p + "lineae"] = lineae[t]
+		num[p + "glow"] = 0.0
+		n := 0
+		g, n = rng_int(g, 1, 999999)
+		num[p + "seed"] = float(n)
+		if i == 1 { side = 0.0 - side }
+		i = i + 1
+	}
+}
+
+func sp_norm(v) (r) {
+	m := sp_max(sp_max3(v), 0.000001)
+	r = []float{sp_round(v[0] / m, 4), sp_round(v[1] / m, 4), sp_round(v[2] / m, 4)}
+}
+
+func sp_rmix(a, b, k) (r) {
+	r = []float{sp_round(a[0] + (b[0] - a[0]) * k, 4), sp_round(a[1] + (b[1] - a[1]) * k, 4), sp_round(a[2] + (b[2] - a[2]) * k, 4)}
+}
+
+// limb / veil / strata / blue / low / mid / high colours that follow from the air's optics (deriveColors)
+func sp_air_colors(num) {
+	density := sp_max(0.0, num["atmosphere.density"])
+	haziness := sp_max(0.0, num["atmosphere.haziness"])
+	tint := sp_get3(num, "atmosphere.tint")
+	rt := []float{0.037, 0.088, 0.217}
+	ab := []float{0.0095, 0.026, 0.0016}
+	sca := make([]float, 3)
+	ext := make([]float, 3)
+	i := 0
+	while i < 3 {
+		ray := sp_max(0.0, rt[i] * density) * tint[i]
+		aer := sp_max(0.0, 0.022 * (density * haziness))
+		sca[i] = ray + aer * pow(0.92, 3.0) * 0.55
+		ext[i] = ray + aer + sp_max(0.0, ab[i] * density)
+		i = i + 1
+	}
+	white := []float{1.0, 1.0, 1.0}
+	ns := sp_norm(sca)
+	sky := sp_norm([]float{pow(ns[0], 0.9), pow(ns[1], 0.9), pow(ns[2], 0.9)})
+	lo := sp_min3(ext)
+	spread := sp_max3(ext) - lo
+	k := sp_min(14.0, 2.4 / sp_max(spread, 0.0001))
+	l := make([]float, 3)
+	j := 0
+	while j < 3 {
+		l[j] = (0.25 + 0.75 * sky[j]) * 0.25 + exp(0.0 - (ext[j] - lo) * k) * (0.75 + 0.25 * sky[j])
+		j = j + 1
+	}
+	low := sp_norm(l)
+	sp_put3(num, "atmosphere.limb.color", sky)
+	sp_put3(num, "atmosphere.limb.veilColor", sp_norm(sp_rmix(sky, white, 0.25)))
+	sp_put3(num, "atmosphere.strata.color", sp_norm(sp_rmix(sky, white, 0.2)))
+	sp_put3(num, "atmosphere.twilight.blueColor", sp_norm(sp_rmix([]float{0.14, 0.3, 1.0}, sky, 0.4)))
+	sp_put3(num, "atmosphere.backlight.low", low)
+	sp_put3(num, "atmosphere.backlight.mid", sp_norm(sp_rmix(sp_rmix(low, white, 0.4), sky, 0.2)))
+	sp_put3(num, "atmosphere.backlight.high", sp_norm([]float{pow(sky[0], 1.35), pow(sky[1], 1.35), pow(sky[2], 1.35)}))
+}
+
+func sp_default3(num, key, v) {
+	if !has(num, key + ".0") { sp_put3(num, key, v) }
+}
+
+func sp_finalize_render(num, strs) {
+	// resolveAtmosphere("earth", terran art); the look already set strata.strength = 0
+	sp_nums(num, "atmosphere.limb.", "thickness=1.324 brightness=1.075 glow=0.36 width=0.0099 veil=0.105 aerial=0.78")
+	sp_nums(num, "atmosphere.strata.", "count=1 altitude=0.0344 spacing=0.0088 width=0.0012")
+	sp_nums(num, "atmosphere.twilight.", "reddening=1.5 golden=0.385 glow=0.56 blueHour=0.7")
+	sp_nums(num, "atmosphere.backlight.", "ring=1.1475 wrap=0.32 width=0.0104 forward=0.2")
+	sp_air_colors(num)
+	num["atmosphere.aerial"] = 0.48
+	// airglow heights are stored before the limb thickness stretches them
+	k := 1.324
+	density := sp_max(0.001, sp_min(1.0, num["atmosphere.density"]))
+	dm := sp_min(1.0, sp_max(0.0, num["atmosphere.density"]))
+	agalt := 0.031 * k
+	agw := 0.0028 * k
+	sp_put3(num, "atmosphere.airglow.color", []float{0.22, 1.0, 0.45})
+	sp_put3(num, "atmosphere.airglow.color2", []float{1.0, 0.2, 0.1})
+	num["atmosphere.airglow.strength"] = sp_round(0.35 * dm / density, 5)
+	num["atmosphere.airglow.alt"] = sp_round(agalt / k, 5)
+	num["atmosphere.airglow.width"] = sp_round(agw / k, 5)
+	num["atmosphere.airglow.strength2"] = sp_round(0.35 * 0.4 * dm / density, 5)
+	num["atmosphere.airglow.alt2"] = sp_round((agalt + 0.017) / k, 5)
+	num["atmosphere.airglow.width2"] = sp_round(sp_max(0.0006, agw * 1.5) / k, 5)
+	sp_default3(num, "clouds.color", sp_hex("#f2f7f9"))
+	sp_default3(num, "clouds.highColor", sp_hex("#e6eef7"))
+	// ocean.optics = water defaults under whatever the colourway set
+	p := "ocean.optics."
+	sp_nums(num, p, "ior=1.333 wind=7 roughness=1 waves=1 foam=1 plankton=0.45")
+	sp_put3(num, p + "absorb", []float{900.0, 170.0, 85.0})
+	sp_default3(num, p + "deep", []float{0.0016, 0.0115, 0.033})
+	sp_default3(num, p + "sediment", []float{0.11, 0.092, 0.047})
+	sp_put3(num, p + "foamColor", []float{0.72, 0.75, 0.76})
+	sp_put3(num, p + "planktonColor", []float{0.004, 0.034, 0.022})
+	sp_put3(num, p + "emissive", []float{0.0, 0.0, 0.0})
+	// a ring system: step the camera back and keep the star off the ring plane
+	if num["rings.enabled"] == 1.0 {
+		num["camera.distance"] = sp_max(num["camera.distance"], sp_min(2.05 * num["rings.outer"], 5.2))
+		az := (num["star.azimuth"] * 3.141592653589793) / 180.0
+		el := (num["star.elevation"] * 3.141592653589793) / 180.0
+		sx := cos(el) * sin(az)
+		sy := sin(el)
+		tilt := num["display.axialTilt"]
+		if abs(0.0 - sin(tilt) * sx + cos(tilt) * sy) < 0.17 {
+			sign := 1.0
+			if sx >= 0.0 { sign = -1.0 }
+			num["display.axialTilt"] = sign * sp_max(0.34, abs(tilt))
+		}
+	}
+}

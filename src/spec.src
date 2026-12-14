@@ -1,0 +1,186 @@
+// Port of Worldsmith src/gen/spec.js createSpec("terran", seed) with everything it runs for that type (MIT,
+// (c) 2026 Ovidiu Ionescu). sp_spec(seed) returns the spec flattened to dotted keys: numbers and booleans
+// (1/0) in num, strings in str; arrays are key.0 key.1 ... Skipped: name, physical.*, game.* (independent rng forks).
+
+func sp_spec(seed) (num, strs) {
+	num = make(map[string]float)
+	strs = make(map[string]string)
+	s := u32(seed)
+	root := rng_new(u32(hash_string("terran") ^ imul(s + 1, 2654435761)))
+	sp_base(num, strs, s, rng_fork(root, "base"))
+	nz := rng_fork(root, "noise")
+	noise := 0
+	nz, noise = rng_int(nz, 1, 2147483646)
+	num["noiseSeed"] = float(noise)
+	// family defaults: terrain then render, each on its own fresh "family" fork (terran has no preset or extensions)
+	sp_terrain(num, strs, rng_fork(rng_fork(root, "family"), "terrain"))
+	sp_render(num, strs, rng_fork(rng_fork(root, "family"), "render"))
+	num["camera.distance"] = 3.75
+	num["sky.nebula"] = num["sky.nebula"] * 0.65
+	num["hydrology.rivers.widthRef"] = num["hydrology.rivers.width"]
+	num["hydrology.rivers.depthRef"] = num["hydrology.rivers.depth"]
+	// default "woven" look: computed from the world as built, merged before the finalizers and again after
+	look := sp_woven(num)
+	strs["look"] = "woven"
+	sp_merge(num, look)
+	sp_put3(num, "star.color", sp_mix(sp_blackbody(num["star.temperature"]), []float{1.0, 1.0, 1.0}, 0.45))
+	sp_colourway(num, strs, s, rng_fork(rng_fork(root, "final"), "colourway"))
+	sp_realism(num, strs)
+	sp_geology(num)
+	sp_finalize_render(num, strs)
+	sp_merge(num, look)
+	// woven lookHook
+	num["atmosphere.aerial"] = sp_min(num["atmosphere.aerial"], 0.18)
+	num["atmosphere.limb.veil"] = sp_min(num["atmosphere.limb.veil"], 0.05)
+}
+
+func sp_merge(dst, src) {
+	for _, k := range keys(src) {
+		dst[k] = src[k]
+	}
+}
+
+func sp_put3(num, key, v) {
+	num[key + ".0"] = v[0]
+	num[key + ".1"] = v[1]
+	num[key + ".2"] = v[2]
+}
+
+func sp_get3(num, key) (r) { r = []float{num[key + ".0"], num[key + ".1"], num[key + ".2"]} }
+
+// space separated "name=value" pairs under a prefix
+func sp_nums(num, prefix, list) {
+	for _, item := range split(list, " ") {
+		kv := split(item, "=")
+		num[prefix + kv[0]] = parse_float(kv[1])
+	}
+}
+
+// Math.round
+func sp_jsround(x) (r) { r = floor(x + 0.5) }
+
+func sp_round(x, d) (r) {
+	m := pow(10.0, float(d))
+	r = floor(x * m + 0.5) / m
+}
+
+// draw in [lo, hi), rounded to 3 decimals
+func sp_r3(g, lo, hi) (ng, x) {
+	v := 0.0
+	ng, v = rng_range(g, lo, hi)
+	x = sp_round(v, 3)
+}
+
+func sp_weighted(g, weights) (ng, idx) {
+	total := 0.0
+	for _, w := range weights {
+		total = total + w
+	}
+	v := 0.0
+	ng, v = rng_next(g)
+	x := v * total
+	idx = len(weights) - 1
+	i := 0
+	while i < len(weights) {
+		x = x - weights[i]
+		if x <= 0.0 {
+			idx = i
+			break
+		}
+		i = i + 1
+	}
+}
+
+func sp_base(num, strs, seed, g) {
+	strs["typeId"] = "terran"
+	strs["typeName"] = "Terran"
+	strs["category"] = "Telluric / Fertile"
+	strs["description"] = "Lush, Earth-analog worlds with mild climates, abundant liquid water, and rich biodiversity."
+	strs["family"] = "terrestrial"
+	num["version"] = 1.0
+	num["seed"] = float(seed)
+	v := 0.0
+	g, v = rng_range(g, 5000.0, 6300.0)
+	num["star.temperature"] = sp_jsround(v)
+	sp_nums(num, "star.", "intensity=1 azimuth=48 elevation=12 angularRadius=0.0047 visible=1")
+	sp_nums(num, "camera.", "distance=3.35 yaw=0 pitch=0.18 fov=35 minDistance=1.08 maxDistance=40 surfaceRadius=1")
+	sp_nums(num, "display.", "exposure=1 bloom=1 rotationSpeed=0.008 tidallyLocked=0")
+	g, v = rng_range(g, -0.42, 0.42)
+	num["display.axialTilt"] = v
+	g, v = rng_range(g, 0.0, 3.141592653589793 * 2.0)
+	num["display.spin"] = v
+	n := 0
+	g, n = rng_int(g, 1, 1000000)
+	num["sky.seed"] = float(n)
+	g, v = rng_range(g, 0.05, 0.28)
+	num["sky.nebula"] = v
+	num["sky.starDensity"] = 1.0
+	g, v = rng_range(g, 0.25, 0.6)
+	num["sky.milkyWay"] = v
+}
+
+// terrain/defaults.js applyDefaults
+func sp_terrain(num, strs, g) {
+	n := 0
+	v := 0.0
+	g, n = rng_int(g, 5, 8)
+	num["terrain.continents.count"] = float(n)
+	g, v = sp_r3(g, 0.9, 1.1)
+	num["terrain.continents.size"] = v
+	g, v = sp_r3(g, 0.42, 0.68)
+	num["terrain.continents.fragmentation"] = v
+	g, v = sp_r3(g, 0.016, 0.028)
+	num["terrain.continents.shelf"] = v
+	g, n = rng_int(g, 13, 20)
+	num["terrain.tectonics.plates"] = float(n)
+	g, v = sp_r3(g, 0.5, 0.9)
+	num["terrain.tectonics.plateaus"] = v
+	g, n = rng_int(g, 4, 8)
+	num["terrain.volcanoes.hotspots"] = float(n)
+	g, v = sp_r3(g, 0.62, 0.7)
+	num["ocean.coverage"] = v
+	g, v = sp_r3(g, 27.0, 29.0)
+	num["climate.equatorTemp"] = v
+	g, v = sp_r3(g, -18.0, -13.0)
+	num["climate.poleTemp"] = v
+	g, v = sp_r3(g, 0.55, 0.68)
+	num["climate.humidity"] = v
+	g, v = sp_r3(g, 0.47, 0.55)
+	num["clouds.coverage"] = v
+	g, n = rng_int(g, 0, 3)
+	num["clouds.hurricanes"] = float(n)
+	g, v = sp_r3(g, 0.55, 0.85)
+	num["clouds.cirrus"] = v
+
+	sp_nums(num, "terrain.", "heightScale=0.009 normalStrength=1 warp=1")
+	sp_nums(num, "terrain.continents.", "enabled=1 coast=1")
+	sp_nums(num, "terrain.tectonics.", "enabled=1 mountains=1 trenches=1 rifts=0.8 ridges=1 oldOrogens=1 transforms=1")
+	sp_nums(num, "terrain.relief.", "hills=1 highlands=1 oceanDepth=0.5 dichotomy=0 polarBias=0 roughness=1")
+	sp_nums(num, "terrain.mountains.", "height=1 erosion=1 sharpness=0.55")
+	sp_nums(num, "terrain.volcanoes.", "arcs=1 chains=1 count=0 size=1 height=1 shields=0 activity=0.08")
+	sp_nums(num, "terrain.craters.", "density=0 maxRadius=0.06 basins=0 mare=0 rays=0.3 degradation=0.6 depth=1")
+	sp_nums(num, "terrain.canyons.", "strength=0.12 depth=1 rifts=0 mesas=0 terraces=0 strata=0")
+	sp_nums(num, "terrain.dunes.", "coverage=0.35 scale=1 height=1 global=0")
+	strs["terrain.dunes.type"] = "auto"
+	num["terrain.saltFlats.coverage"] = 0.3
+	sp_nums(num, "terrain.iceShell.", "enabled=0 lineae=150 ridgeHeight=1 chaos=0.25 fractures=1 cycloids=0.35")
+	sp_nums(num, "terrain.convection.", "enabled=0 coverage=0.25 scale=1")
+	sp_nums(num, "terrain.lava.", "enabled=0 seas=0.25 fissures=0.6 plates=1 temperature=1")
+	sp_nums(num, "terrain.glaciers.", "amount=1 fjords=1")
+	num["terrain.atolls.density"] = 0.35
+	sp_nums(num, "terrain.islands.", "density=0.2 archipelago=0")
+	num["ocean.enabled"] = 1.0
+	strs["ocean.liquid"] = "water"
+	sp_nums(num, "climate.", "lapseRate=36 windStrength=1 itczWidth=11 orographic=1 noise=5")
+	sp_nums(num, "hydrology.", "enabled=1 seaLevelBias=0")
+	sp_nums(num, "hydrology.erosion.", "iterations=14 strength=1 thermal=3 talus=14 deposition=0.35 uplift=1")
+	sp_nums(num, "hydrology.rivers.", "enabled=1 density=1 width=1 depth=1 liquid=1")
+	sp_nums(num, "hydrology.lakes.", "enabled=1 polar=0")
+	sp_nums(num, "surface.", "vegetation=1 snow=1 snowTemperature=0 seaIce=1 rockiness=1 variation=1 reefs=1 sediment=1 volcanicColor=1 craterContrast=1 lavaGlow=1 civilization=0 urbanisation=1 roads=1 regolith=0 metalness=0 darkTerrain=0")
+	sp_nums(num, "clouds.", "density=1 itcz=1 subtropics=1 cyclones=1 stratocumulus=1 cumulus=1 streaks=1 turbulence=1 orography=1 banding=0 storminess=1 scale=1")
+	strs["clouds.style"] = "water"
+	for _, item := range split(sp_palette_defaults(), " ") {
+		kv := split(item, "=")
+		sp_put3(num, "surface.palette." + kv[0], sp_hex(kv[1]))
+	}
+}

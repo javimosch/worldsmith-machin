@@ -1,0 +1,131 @@
+// The default "woven" look (looks-woven.js) and the finalizers palettes.js, realism.js, geology.js.
+
+func sp_half(own, to) (r) {
+	r = own
+	if own < to { r = sp_round(own + 0.5 * (to - own), 3) }
+}
+
+func sp_woven(num) (out) {
+	out = make(map[string]float)
+	rough := num["terrain.relief.roughness"]
+	out["surface.flow"] = 1.0
+	// spec.shading.relief is the family default at this point
+	out["shading.relief"] = sp_half(num["shading.relief"], 1.8)
+	out["terrain.normalStrength"] = sp_half(num["terrain.normalStrength"], 1.9)
+	out["terrain.relief.roughness"] = sp_min(sp_half(rough, 2.4), sp_max(rough, 2.0))
+	out["terrain.relief.hills"] = sp_half(num["terrain.relief.hills"], 2.0)
+	out["terrain.mountains.erosion"] = sp_half(num["terrain.mountains.erosion"], 1.6)
+	out["clouds.density"] = 0.96
+	out["clouds.cirrus"] = sp_min(num["clouds.cirrus"], 0.3)
+	out["clouds.streaks"] = sp_min(num["clouds.streaks"], 0.4)
+	out["clouds.veil"] = 0.35
+	out["atmosphere.strata.strength"] = 0.0
+	out["clouds.coverage"] = sp_max(num["clouds.coverage"], 0.6)
+	out["terrain.warp"] = sp_max(num["terrain.warp"], 2.0)
+	out["terrain.continents.count"] = sp_max(num["terrain.continents.count"], 13.0)
+	out["terrain.continents.fragmentation"] = sp_max(num["terrain.continents.fragmentation"], 0.85)
+	out["terrain.continents.coast"] = sp_max(num["terrain.continents.coast"], 1.7)
+	out["terrain.continents.shelf"] = sp_max(num["terrain.continents.shelf"], 0.032)
+	out["terrain.islands.density"] = sp_max(num["terrain.islands.density"], 0.55)
+	out["ocean.coverage"] = sp_min(num["ocean.coverage"], 0.57)
+}
+
+func sp_colourway(num, strs, seed, g) {
+	names := sp_variant_names()
+	vi := (seed + hash_string("terran")) % len(names)
+	strs["colorway.variant"] = names[vi]
+	i := 0
+	while i < len(names) {
+		strs["colorway.variants." + str(i)] = names[i]
+		i = i + 1
+	}
+	pal := sp_variant_palette(vi)
+	if pal != "" {
+		for _, item := range split(pal, " ") {
+			kv := split(item, "=")
+			sp_put3(num, "surface.palette." + kv[0], sp_hex(kv[1]))
+		}
+	}
+	// variant sea hue at a bounded brightness (only two variants name one)
+	deep := ""
+	if vi == 1 { deep = "#14508c" }
+	if vi == 3 { deep = "#103f72" }
+	if deep != "" {
+		col := sp_hex(deep)
+		y := sp_max(sp_luma(col), 0.0001)
+		f := sp_min(y, 0.07) / y
+		sp_put3(num, "ocean.optics.deep", []float{col[0] * f, col[1] * f, col[2] * f})
+	}
+	if vi == 4 { num["atmosphere.haziness"] = 1.05 }
+
+	strength := 1.0
+	num["colorway.strength"] = strength
+	num["colorway.provinces"] = 0.45
+	groups := []string{"vegetation", "soil", "sand", "rock", "water", "ice", "mineral"}
+	dhs := []float{14.0, 11.0, 8.0, 18.0, 12.0, 16.0, 7.0}
+	dcs := []float{0.22, 0.25, 0.22, 0.4, 0.2, 0.35, 0.15}
+	dls := []float{0.022, 0.035, 0.045, 0.045, 0.025, 0.016, 0.025}
+	members := []string{"rainforest forestTropical forest forestDry boreal grass grassDry savanna shrub steppe tundra moss wetland crop stubble", "soil soilDark laterite mud clay dust gravel", "sand sandRed sandPale beach", "rock rockDark rockLight rockRed limestone basalt scree strata1 strata2 strata3 strata4 volcanicRock ash lavaCrust regolith highland mare ejecta", "seabedShallow seabedDeep reef carbonate sediment lakeBed riverBed riverDry", "snow snowDirty ice glacierIce seaIce iceBlue salt saltDirty iceShell lineae chaos n2Ice", "sulfur tholin hydrocarbon"}
+	wh := 0.0
+	wc := 0.0
+	wl := 0.0
+	gi := 0
+	while gi < len(groups) {
+		v := 0.0
+		g, v = rng_range(g, 0.0 - dhs[gi], dhs[gi])
+		h := v * strength
+		g, v = rng_range(g, 0.0 - dcs[gi], dcs[gi])
+		c := 1.0 + v * strength
+		g, v = rng_range(g, 0.0 - dls[gi], dls[gi])
+		l := v * strength
+		p := "colorway.shifts." + groups[gi] + "."
+		num[p + "h"] = h
+		num[p + "c"] = c
+		num[p + "l"] = l
+		if gi == 4 {
+			wh = h
+			wc = c
+			wl = l
+		}
+		cap := 0.0
+		if gi == 0 { cap = 0.085 }
+		for _, k := range split(members[gi], " ") {
+			key := "surface.palette." + k
+			sp_put3(num, key, sp_shift(sp_get3(num, key), h, c, l, cap))
+		}
+		gi = gi + 1
+	}
+	for _, k := range split(members[0], " ") {
+		key := "surface.palette." + k
+		sp_put3(num, key, sp_temper(sp_get3(num, key), 0.075))
+	}
+	if has(num, "ocean.optics.deep.0") { sp_put3(num, "ocean.optics.deep", sp_shift(sp_get3(num, "ocean.optics.deep"), wh, wc, wl, 0.0)) }
+	i = 0
+	while i < 3 {
+		v := 0.0
+		g, v = rng_range(g, -0.045, 0.045)
+		key := "atmosphere.tint." + str(i)
+		num[key] = num[key] * (1.0 + v * strength)
+		i = i + 1
+	}
+	u := 0.0
+	g, u = rng_range(g, -0.14, 0.14)
+	num["atmosphere.haziness"] = num["atmosphere.haziness"] * (1.0 + u * strength)
+}
+
+func sp_realism(num, strs) {
+	k := 0.45
+	num["surface.measured.palette"] = k
+	for _, item := range split(sp_measured_targets(), " ") {
+		kv := split(item, "=")
+		key := "surface.palette." + kv[0]
+		sp_put3(num, key, sp_toward(sp_get3(num, key), sp_hex(kv[1]), k))
+	}
+	if has(num, "ocean.optics.deep.0") { sp_put3(num, "ocean.optics.deep", sp_mix(sp_get3(num, "ocean.optics.deep"), sp_hex("#050f27"), sp_min(1.0, k * 0.8))) }
+}
+
+func sp_geology(num) {
+	sp_nums(num, "surface.geology.k.", "0=0.2 1=0.28 2=0.45 3=1")
+	sp_nums(num, "surface.geology.style.", "0=13 1=0.9 2=0.7 3=1.15")
+	num["surface.geology.red"] = 0.12
+}

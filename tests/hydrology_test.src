@@ -1,0 +1,100 @@
+// usage: node tools/ref-hydrology.js DIR && HY_DIR=DIR machin run (src/hydrology.src + this file)
+// Compares hy_run with upstream's outputs; prints the max absolute error per field and the run time.
+func hy_t_floats(path) (a) {
+	s := read_file(path)
+	a = make([]float, 0)
+	if s == "" { return }
+	lines := split(s, "\n")
+	a = make([]float, len(lines))
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < len(lines)) { break }
+		a[i] = parse_float(lines[i])
+	}
+}
+
+func hy_t_cmp(name, got, want) (line, ok) {
+	ok = len(got) == len(want)
+	mx := 0.0
+	bad := 0
+	if ok {
+		i := (0) - 1
+		while true {
+			i = i + 1
+			if !(i < len(got)) { break }
+			e := abs(got[i] - want[i])
+			if e > mx { mx = e }
+			if e != 0.0 { bad = bad + 1 }
+		}
+		ok = mx <= 0.000001
+		line = "  " + name + " max " + str(mx) + " differing " + str(bad) + "/" + str(len(got))
+	} else {
+		line = "  " + name + " LENGTH " + str(len(got)) + " want " + str(len(want))
+	}
+}
+
+func hy_t_case(dir) (ok) {
+	num := make(map[string]float)
+	s := make(map[string]string)
+	rows := split(read_file(dir + "/spec.tsv"), "\n")
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < len(rows)) { break }
+		kv := split(rows[i], "\t")
+		if len(kv) == 2 {
+			v := kv[1]
+			s[kv[0]] = v
+			if v == "0" || parse_float(v) != 0.0 { num[kv[0]] = parse_float(v) }
+		}
+	}
+	size := int(hy_t_floats(dir + "/size.txt")[0])
+	elev := hy_t_floats(dir + "/elevation.txt")
+	t0 := mono_ns()
+	o := hy_run(size, elev, num, s)
+	ms := (mono_ns() - t0) / 1000000
+	println(dir + ": mfl " + str(ms) + " ms")
+	names := []string{"delta", "lake", "flow", "temperature", "moisture", "playa", "rivers", "scalars"}
+	sc := []float{o.seaLevel, o.datum, o.landFraction, o.lakeFraction, o.meanTemperature, float(o.riverSegments)}
+	ok = true
+	f := (0) - 1
+	while true {
+		f = f + 1
+		if !(f < len(names)) { break }
+		got := sc
+		if f == 0 { got = o.delta }
+		if f == 1 { got = o.lake }
+		if f == 2 { got = o.flow }
+		if f == 3 { got = o.temperature }
+		if f == 4 { got = o.moisture }
+		if f == 5 { got = o.playa }
+		if f == 6 { got = o.rivers }
+		line, good := hy_t_cmp(names[f], got, hy_t_floats(dir + "/" + names[f] + ".txt"))
+		println(line)
+		if !good { ok = false }
+	}
+}
+
+func main() {
+	root := env("HY_DIR")
+	if root == "" {
+		println("set HY_DIR (see tools/ref-hydrology.js)")
+		exit(1)
+	}
+	names := []string{"terran32", "terran64", "tidal64", "dry64", "lava64", "nosea64", "talus64", "terran160", "terran256"}
+	only := env("HY_CASE")
+	fails := 0
+	ran := 0
+	i := (0) - 1
+	while true {
+		i = i + 1
+		if !(i < len(names)) { break }
+		if only != "" && only != names[i] { continue }
+		if read_file(root + "/" + names[i] + "/size.txt") == "" { continue }
+		ran = ran + 1
+		if !hy_t_case(root + "/" + names[i]) { fails = fails + 1 }
+	}
+	println(str(ran) + " cases, " + str(fails) + " failed")
+	if ran == 0 || fails > 0 { exit(1) }
+}

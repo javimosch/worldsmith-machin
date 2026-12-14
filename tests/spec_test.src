@@ -1,0 +1,17 @@
+// prints sp_spec(seed) for every seed argument: "# seed", then "key<TAB>value" lines (compared by tools/ref-spec-test.sh)
+func main() {
+	a := args()
+	i := 1
+	while i < len(a) {
+		seed := parse_int(a[i])
+		num, strs := sp_spec(seed)
+		println("# " + a[i])
+		for _, k := range keys(num) {
+			println(k + "\t" + json(num[k]))
+		}
+		for _, k := range keys(strs) {
+			println(k + "\t" + strs[k])
+		}
+		i = i + 1
+	}
+}
