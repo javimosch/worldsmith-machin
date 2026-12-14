@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>worldsmith-machin: a native port of Worldsmith, in machin</title>
+<meta name="description" content="Procedural planets as a native Linux binary. An unofficial port of Ovidiu Ionescu's Worldsmith to machin (MFL). Early work in progress.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="website"><meta property="og:title" content="worldsmith-machin">
+<meta property="og:description" content="A native port of Ovidiu Ionescu's Worldsmith, written in machin. Early work in progress.">
+<meta property="og:url" content="https://javimosch.github.io/worldsmith-machin/"><meta property="og:image" content="https://javimosch.github.io/worldsmith-machin/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{--bg:#05070f;--card:#0d1324;--line:#1e2a47;--fg:#e8eefb;--dim:#9fb0d3;--accent:#6fb4ff;--warn:#f0b35a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,sans-serif}
+a{color:var(--accent)}main{max-width:980px;margin:auto;padding:0 20px 60px}
+nav{display:flex;gap:18px;padding:18px 0;align-items:center;flex-wrap:wrap}nav b{margin-right:auto;display:flex;gap:10px;align-items:center}
+h1{font-size:clamp(30px,6vw,50px);line-height:1.15;margin:.3em 0}h2{margin-top:2.2em}
+.hero{display:grid;grid-template-columns:1.1fr 1fr;gap:28px;align-items:center}
+img{max-width:100%;height:auto;border-radius:14px}nav img,.ico{border-radius:0}
+.btn{display:inline-block;padding:11px 20px;border-radius:9px;background:var(--accent);color:#04101f;font-weight:600;text-decoration:none;margin:6px 8px 0 0}
+.btn.alt{background:none;border:1px solid var(--line);color:var(--fg)}
+.warn{border:1px solid var(--warn);border-radius:12px;padding:14px 18px;margin-top:28px}.warn b{color:var(--warn)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}.card h3{margin:0 0 6px;font-size:18px}.card p{margin:0;color:var(--dim)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow-x:auto;font-size:14px}
+footer{color:var(--dim);border-top:1px solid var(--line);margin-top:50px;padding-top:18px;font-size:15px}
+@media(max-width:720px){.hero{grid-template-columns:1fr}}
+</style></head><body><main>
+<nav><b><img src="icon.svg" width="30" alt="">worldsmith-machin</b><a href="#status">Status</a><a href="#run">Run</a><a href="https://github.com/javimosch/worldsmith-machin">GitHub</a></nav>
+<div class="hero"><div>
+<h1>Procedural planets in a native binary</h1>
+<p>An unofficial port of <a href="https://github.com/ovidiuvio/worldsmith">Worldsmith</a> by Ovidiu Ionescu to
+<a href="https://github.com/javimosch/machin">machin</a> (MFL). Give it a seed, get a planet, orbit it.</p>
+<a class="btn" href="https://github.com/javimosch/worldsmith-machin">Source on GitHub</a>
+<a class="btn alt" href="https://ovidiuvio.github.io/worldsmith/">Try the original</a>
+</div><img src="img/planet.jpg" width="800" height="800" alt="A terran planet with oceans, continents and a spiral storm, rendered by worldsmith-machin"></div>
+<div class="warn"><b>Early work in progress.</b> One world type (<code>terran</code>) of the original's 101, tested only on Linux x86-64
+with Intel graphics. Terrain follows upstream; surface colours, clouds and atmosphere are still this port's own, simpler
+versions, so it does not look like the original yet.</div>
+<h2 id="status">What matches upstream</h2>
+<div class="cards">
+<div class="card"><h3>World settings</h3><p>The ported values match upstream for seeds 0 to 900. Name and game statistics are not ported.</p></div>
+<div class="card"><h3>Plates and water</h3><p>Plate layout, hydrology and drainage give identical output in tests against upstream's JavaScript.</p></div>
+<div class="card"><h3>Terrain</h3><p>Upstream's elevation shaders run unchanged. For seed 7, sea level, land fraction and river count equal upstream's.</p></div>
+<div class="card"><h3>Not yet</h3><p>Upstream's surface pass, clouds, atmosphere and renderer; other world types; its interface, films and music.</p></div>
+</div>
+<h2 id="run">Run it</h2>
+<p>You need <a href="https://github.com/javimosch/machin">machin</a>, a C compiler, OpenGL 3.3 and the OpenGL and X11
+development headers. The build downloads raylib 5.0. There are no prebuilt binaries yet.</p>
+<pre>git clone https://github.com/javimosch/worldsmith-machin
+cd worldsmith-machin
+./build.sh
+./worldsmith --seed 7                       # drag to orbit, wheel to zoom, arrows change seed
+./worldsmith --seed 7 --shot planet.png     # render one image and exit</pre>
+<p><img src="img/night.jpg" width="800" height="800" alt="Another seed seen from the night side"></p>
+<footer>Inspired by and ported from <a href="https://github.com/ovidiuvio/worldsmith">Worldsmith</a>, © 2026 Ovidiu Ionescu, MIT licence.
+This port is MIT too and is not affiliated with the original author. Third-party notices:
+<a href="https://github.com/ovidiuvio/worldsmith/blob/main/CREDITS.md">upstream credits</a>.</footer>
+</main></body></html>

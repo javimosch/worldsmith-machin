@@ -1,4 +1,8 @@
+<p align="center"><img src="docs/icon.svg" width="112" alt="worldsmith-machin icon: a planet cut by a cube grid"></p>
+
 # worldsmith-machin
+
+**[Website](https://javimosch.github.io/worldsmith-machin/)** · [Original Worldsmith](https://github.com/ovidiuvio/worldsmith)
 
 **Inspired by and ported from [Worldsmith](https://github.com/ovidiuvio/worldsmith) by Ovidiu Ionescu**
 ([try the original in your browser](https://ovidiuvio.github.io/worldsmith/)). This is an independent,
@@ -12,7 +16,8 @@ Surface colours, clouds and atmosphere are still this port's own simpler version
 ![upstream and this port, seed 7](docs/compare-seed7.jpg)
 
 ## Run
-Linux x86-64, `machin`, a C compiler, OpenGL 3.3 and X11 headers.
+Linux x86-64, [`machin`](https://github.com/javimosch/machin), a C compiler, OpenGL 3.3 and the OpenGL and X11
+development headers. Early work in progress, tested only with Intel graphics.
 
 ```sh
 ./build.sh                                   # fetches raylib 5.0 into vendor/ on first run
@@ -21,6 +26,8 @@ Linux x86-64, `machin`, a C compiler, OpenGL 3.3 and X11 headers.
 ./test.sh                                    # RNG parity with upstream, drainage checks
 ```
 Run from the repo root, or set `WORLDSMITH_SHADERS` to the `src/shaders` folder.
+
+## Documents
 
 - [Vision](docs/VISION.md): what this is and why
 - [North star](docs/NORTH-STAR.md): how we know it works
