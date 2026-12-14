@@ -2,7 +2,7 @@
 
 # worldsmith-machin
 
-**[Website](https://javimosch.github.io/worldsmith-machin/)** · [Original Worldsmith](https://github.com/ovidiuvio/worldsmith)
+**[Website](https://javimosch.github.io/worldsmith-machin/)** · [Original Worldsmith](https://github.com/ovidiuvio/worldsmith) · [awesome-machin](https://github.com/javimosch/awesome-machin)
 
 **Inspired by and ported from [Worldsmith](https://github.com/ovidiuvio/worldsmith) by Ovidiu Ionescu**
 ([try the original in your browser](https://ovidiuvio.github.io/worldsmith/)). This is an independent,
