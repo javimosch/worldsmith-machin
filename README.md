@@ -5,8 +5,9 @@
 unofficial port to [machin](https://github.com/javimosch/machin) (MFL) as a native binary. The idea, the
 design and the parts of the code taken from upstream are theirs, under the MIT licence.
 
-**Status: M2.** One `terran` planet with biomes, rivers, clouds and an atmosphere, baked on the GPU.
-These are our own simpler versions of upstream's systems, so a seed does **not** give the same planet as upstream.
+**Status: M2.5, in progress.** A `terran` seed now gives upstream's terrain: the same world settings, plates,
+elevation shader, sea level and rivers (for seed 7, sea level, land fraction and river count equal upstream's).
+Surface colours, clouds and atmosphere are still this port's own simpler versions, so it does not look the same yet.
 
 ![upstream and this port, seed 7](docs/compare-seed7.jpg)
 

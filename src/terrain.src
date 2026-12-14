@@ -273,6 +273,7 @@ func terrain_bake(t, num, str_) (segments) {
 
 	// ---- hydrology on the CPU, uploaded as two fields
 	out := hy_run(n, elevation, num, str_)
+	println("hydrology: seaLevel " + json(out.seaLevel) + " landFraction " + json(out.landFraction) + " lakeFraction " + json(out.lakeFraction) + " meanTemperature " + json(out.meanTemperature) + " riverSegments " + str(out.riverSegments))
 	a := alloc(n * n * 16)
 	b := alloc(n * n * 16)
 	face = 0

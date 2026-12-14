@@ -17,10 +17,14 @@
 
 These are our own simpler versions, not upstream's code.
 
-## M2.5: upstream parity (not started)
-- [ ] Spec and preset for `terran` (including the default "Woven" look)
-- [ ] Plate tectonics layout and upstream's elevation shader
-- [ ] Upstream hydrology, surface, clouds and atmosphere
+## M2.5: upstream parity (in progress)
+- [x] Spec and preset for `terran`, including the default "Woven" look (matches upstream for seeds 0..900)
+- [x] Plate tectonics layout (matches upstream)
+- [x] Hydrology and drainage (match upstream on synthetic inputs; seed 7's statistics match on real terrain)
+- [x] Upstream's elevation, base, river raster and normal passes running natively
+- [ ] Geology drivers and upstream's surface pass (materials, colour)
+- [ ] Upstream's cloud pass and cloud systems
+- [ ] Upstream's renderer and atmosphere
 
 ## M3: breadth
 - [ ] More solid world types
