@@ -1,0 +1,47 @@
+// compile-check: shadercheck file.glsl ...  (includes resolved from src/shaders/upstream)
+extern "raylib" { header "raylib.h" link "raylib" link "GL" link "m" link "pthread" link "dl" link "rt" link "X11" fn SetConfigFlags(i32) fn SetTraceLogLevel(i32) fn InitWindow(i32, i32, string) }
+
+extern "glx" { header "glx.h" fn gx_program(string, string) i32 }
+
+func expand(line, seen) (out) {
+	out = line + "\n"
+	t := trim(line)
+	if has_prefix(t, "#include ") {
+		name := trim(replace(substr(t, 9, len(t)), "\"", ""))
+		out = ""
+		if seen[name] == 0 {
+			seen[name] = 1
+			lines := split(read_file("src/shaders/upstream/" + name + ".glsl"), "\n")
+			if len(lines) < 2 { println("missing chunk " + name) }
+			i := 0
+			while i < len(lines) {
+				out = out + expand(lines[i], seen)
+				i = i + 1
+			}
+		}
+	}
+}
+
+func main() {
+	SetTraceLogLevel(4)
+	SetConfigFlags(128)
+	InitWindow(64, 64, "shadercheck")
+	head := read_file("src/shaders/header.glsl")
+	vs := head + "out vec2 vUv;\nvoid main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); vUv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n"
+	a := args()
+	k := 1
+	while k < len(a) {
+		seen := make(map[string]int)
+		lines := split(read_file(a[k]), "\n")
+		src := head
+		i := 0
+		while i < len(lines) {
+			src = src + expand(lines[i], seen)
+			i = i + 1
+		}
+		start := now_ms()
+		p := gx_program(vs, src)
+		println(a[k] + " program=" + str(p) + " in " + str(now_ms() - start) + " ms")
+		k = k + 1
+	}
+}
